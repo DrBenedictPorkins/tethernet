@@ -900,7 +900,8 @@ async function handleTakeScreenshot(params) {
   const tab = await chrome.tabs.get(tabId);
 
   const restricted = /^(chrome|chrome-extension|chrome-untrusted|devtools|about|data):/.test(tab.url)
-    || tab.url.startsWith('https://chromewebstore.google.com');
+    || tab.url.startsWith('https://chromewebstore.google.com')
+    || tab.url.startsWith('https://chrome.google.com/webstore');
   if (restricted) throw new Error(`Cannot screenshot restricted URL: ${tab.url}`);
 
   await chrome.tabs.update(tabId, { active: true });

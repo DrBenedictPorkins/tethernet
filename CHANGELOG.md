@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Fixed
+- **Popup said "Reload Needed" on pages no reload could fix.** The protected-URL list covered
+  `chromewebstore.google.com` but not the legacy `chrome.google.com/webstore` path, which
+  Chrome still blocks content scripts on — so the Web Store developer console, among others,
+  reported as a broken tab rather than a protected one. The same gap sat in the service
+  worker's restricted-URL check for `take_screenshot`.
+
+## [1.3.0] — 2026-09-20
+
+### Fixed
 - **Response bodies were attributed to the wrong requests.** Capture built entries from
   `chrome.webRequest` but collected bodies over CDP, and the two assign different ids to
   the same request — so the only field they shared was the URL, which is not unique. Bodies

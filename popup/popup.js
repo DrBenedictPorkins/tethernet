@@ -82,7 +82,11 @@ function initMainUI() {
     /^about:/,
     /^chrome:/,
     /^chrome-extension:/,
+    // Both Web Store domains: the current one, and the legacy chrome.google.com/webstore
+    // path that Chrome still blocks content scripts on. Missing the legacy form made the
+    // popup say "Reload Needed" on a page no reload could ever fix.
     /^https?:\/\/chromewebstore\.google\.com/,
+    /^https?:\/\/chrome\.google\.com\/webstore/,
     /^file:\/\//,
     /^data:/,
     /^view-source:/
