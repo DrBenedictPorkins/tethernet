@@ -298,6 +298,48 @@ function initMainUI() {
     if (e.key === 'Enter') doConnect();
   });
 
+  // User Scripts state: shown only when not 'on'. Re-read on every popup open; there is
+  // no change event for the toggle. A failed or empty response shows nothing.
+  const userscriptsNotice = document.getElementById('userscripts-notice');
+  const userscriptsText = document.getElementById('userscripts-text');
+  const userscriptsBtn = document.getElementById('userscripts-btn');
+  const userscriptsUrl = document.getElementById('userscripts-url');
+
+  function renderUserScripts(res) {
+    if (!res || !res.state || res.state === 'on') {
+      userscriptsNotice.classList.add('hidden');
+      return;
+    }
+    const major = res.chromeMajor;
+    const settingsUrl = `chrome://extensions/?id=${res.extensionId}`;
+    userscriptsUrl.classList.add('hidden');
+    userscriptsUrl.textContent = '';
+    if (res.state === 'old') {
+      userscriptsText.textContent = 'Strict-CSP sites need Chrome 135 or later.';
+      userscriptsBtn.classList.add('hidden');
+    } else if (res.state === 'off') {
+      userscriptsText.textContent = (major != null && major < 138)
+        ? 'Strict-CSP sites need Developer mode.'
+        : 'Strict-CSP sites need "Allow User Scripts".';
+      userscriptsBtn.classList.remove('hidden');
+      userscriptsBtn.onclick = () => {
+        chrome.tabs.create({ url: settingsUrl }).catch(() => {
+          userscriptsBtn.classList.add('hidden');
+          userscriptsUrl.textContent = settingsUrl;
+          userscriptsUrl.classList.remove('hidden');
+        });
+      };
+    } else {
+      userscriptsNotice.classList.add('hidden');
+      return;
+    }
+    userscriptsNotice.classList.remove('hidden');
+  }
+
+  chrome.runtime.sendMessage({ type: 'get_user_scripts_state' })
+    .then(renderUserScripts)
+    .catch(() => renderUserScripts(null));
+
   chrome.runtime.sendMessage({ type: 'get_state' })
     .then(response => {
       if (response) {

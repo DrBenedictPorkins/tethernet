@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Added
+- **`execute_script` works on pages whose CSP blocks eval.** It injected `eval(code)` into the
+  page with `chrome.scripting`, and `eval` is subject to the page's CSP, so sites without
+  `'unsafe-eval'` (chatgpt.com among them) refused every script. When the user turns on
+  "Allow User Scripts" for Tethernet (Chrome 135+), scripts now run through
+  `chrome.userScripts.execute`, which injects code as a script rather than evaluating a
+  string. Verified on chatgpt.com, Chrome 156: page globals visible in `MAIN`, same-origin
+  `fetch` carries the session cookies, async scripts are awaited. Autorun uses the same path.
+
+  The toggle cannot be turned on by the extension. With it off, the existing eval path runs
+  unchanged, and a CSP failure now ends with one sentence saying which setting to turn on.
+  The popup and onboarding show the same hint only while the toggle is off.
+
+  `execute_script` takes an optional `world`: `MAIN` (default, sees page globals) or
+  `USER_SCRIPT` (sees the DOM, not page globals; exempt from page CSP). Interception and
+  mocking tools are pinned to `MAIN` because they patch the page's own `fetch`. The toggle
+  state rides in the `hello` handshake and is reported by `get_connection_status`.
+
+  `userScripts.execute` reports a thrown error, a rejected promise and a syntax error all as a
+  successful `null`. Scripts are therefore wrapped in `try`/`catch`; the MCP server parses the
+  code first and reports a syntax error when Chrome comes back empty; and the `wait_for_*`
+  scripts resolve with an error value instead of rejecting. A caller's own script that ends in
+  a rejected promise still returns `null` with the toggle on.
+
 ### Fixed
 - **Popup said "Reload Needed" on pages no reload could fix.** The protected-URL list covered
   `chromewebstore.google.com` but not the legacy `chrome.google.com/webstore` path, which

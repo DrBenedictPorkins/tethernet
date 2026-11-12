@@ -11,8 +11,13 @@ let keepAliveTimer = null;
 let reconnectTimer = null;
 let reconnectDelay = 2000;
 const RECONNECT_MAX = 30000;
+// 'on' | 'off' | 'old', computed by the service worker (offscreen documents cannot call
+// chrome.userScripts) and delivered with ws_connect. Stays null until one arrives.
+let userScriptsState = null;
 
-function connect(serverUrl) {
+function connect(serverUrl, userScripts) {
+  if (userScripts) userScriptsState = userScripts;
+
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
     if (pendingUrl !== serverUrl) {
       ws.onclose = null;
@@ -43,7 +48,11 @@ function connect(serverUrl) {
     ws.onopen = () => {
       console.log('[Tethernet/offscreen] WebSocket connected');
       reconnectDelay = 2000;
-      ws.send(JSON.stringify({ type: 'hello', browser: 'chrome' }));
+      // The backoff reconnect below reuses the last state the worker sent; with none
+      // received the field is omitted rather than guessed.
+      const hello = { type: 'hello', browser: 'chrome' };
+      if (userScriptsState) hello.userScripts = userScriptsState;
+      ws.send(JSON.stringify(hello));
       chrome.runtime.sendMessage({ type: 'ws_open' }).catch(() => {});
     };
 
@@ -107,7 +116,7 @@ function disconnect() {
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message.type === 'ws_connect') {
-    connect(message.serverUrl);
+    connect(message.serverUrl, message.userScripts);
   } else if (message.type === 'ws_disconnect') {
     disconnect();
   } else if (message.type === 'ws_send') {

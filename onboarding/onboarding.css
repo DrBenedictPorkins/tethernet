@@ -119,6 +119,37 @@ body {
   line-height: 1.5;
 }
 
+/* User Scripts step */
+.hidden {
+  display: none !important;
+}
+
+.userscripts-status {
+  color: #ccc !important;
+}
+
+.secondary-btn {
+  background: none;
+  border: 1px solid rgba(0, 229, 208, 0.3);
+  border-radius: 8px;
+  color: #00E5D0;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.secondary-btn:hover {
+  background-color: rgba(0, 229, 208, 0.06);
+}
+
+.userscripts-url {
+  font-family: 'Courier New', monospace;
+  user-select: all;
+  word-break: break-all;
+  margin-top: 8px;
+}
+
 /* Risk section */
 .risk-section {
   border-color: rgba(251, 191, 36, 0.25);

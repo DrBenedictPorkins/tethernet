@@ -288,6 +288,18 @@ body {
   display: none;
 }
 
+.userscripts-notice {
+  margin-top: 0;
+  margin-bottom: 10px;
+  gap: 8px;
+}
+
+.userscripts-url {
+  font-family: 'Courier New', monospace;
+  user-select: all;
+  word-break: break-all;
+}
+
 .reload-btn {
   background-color: #ff6b35;
   color: #fff;

@@ -65,7 +65,10 @@ async function connect() {
   // createDocument resolves after the document is loaded and scripts have run,
   // so the ws_connect message will always find a ready listener.
   await ensureOffscreenDocument();
-  chrome.runtime.sendMessage({ type: 'ws_connect', serverUrl: SERVER_URL }).catch(() => {});
+  // Offscreen documents cannot call chrome.userScripts, so the state rides along
+  // for the hello handshake.
+  const userScripts = await userScriptsState();
+  chrome.runtime.sendMessage({ type: 'ws_connect', serverUrl: SERVER_URL, userScripts }).catch(() => {});
 }
 
 function sendToServer(data) {
@@ -969,29 +972,69 @@ async function handleSetCookie(params) {
   return { success: true };
 }
 
-// Execute developer-provided code strings via chrome.scripting.executeScript in MAIN world.
-// Code originates exclusively from the user's own local Claude Code session (localhost only).
-// Known limitation: eval() at runtime is subject to the page's CSP — strict sites (unsafe-eval
-// blocked) will return an error. This is consistent with DevTools console behavior on those sites.
+// 'on' when chrome.userScripts.execute is usable, 'old' when Chrome predates it (120-134),
+// 'off' when the permission or the user's "Allow User Scripts" toggle is not active.
+// Checked per call: the user can flip the toggle at any time and no event reports it.
+async function userScriptsState() {
+  if (typeof chrome.userScripts === 'undefined') return 'off';
+  if (typeof chrome.userScripts.execute !== 'function') return 'old';
+  try { await chrome.userScripts.getScripts(); return 'on'; }
+  catch { return 'off'; }
+}
+
+// Default world for userScripts.execute. MAIN keeps page globals visible to existing scripts.
+// Pending live test T3 in docs/plans/userscripts-execute.md (is MAIN exempt from page CSP).
+const DEFAULT_USER_SCRIPT_WORLD = 'MAIN';
+
+// Execute developer-provided code strings. Code originates exclusively from the user's own
+// local Claude Code session (localhost only). When the user has enabled "Allow User Scripts"
+// the code runs through chrome.userScripts.execute, so strict-CSP pages (no 'unsafe-eval')
+// work. Otherwise it runs via chrome.scripting.executeScript in MAIN world with eval(), which
+// is subject to the page's CSP: strict sites return an error, as in the DevTools console.
 async function handleExecuteScriptViaAPI(params) {
-  const { tabId, script, frameId, preview, force } = params;
+  const { tabId, script, frameId, preview, force, world } = params;
   const PAYLOAD_LIMIT = 50000;
 
+  if (world !== undefined && world !== 'USER_SCRIPT' && world !== 'MAIN') {
+    throw new Error(`Invalid world "${world}". Allowed values: "USER_SCRIPT", "MAIN".`);
+  }
+
+  let state = null;
   try {
     const target = { tabId };
     if (frameId) target.frameIds = [frameId];
 
-    const results = await chrome.scripting.executeScript({
-      target,
-      func: (code) => {
-        try { return eval(code); }
-        catch (e) { return { __tethernet_error: e.message }; }
-      },
-      args: [script],
-      world: 'MAIN'
-    });
+    state = await userScriptsState();
+    let rawResult;
 
-    const rawResult = results?.[0]?.result;
+    if (state === 'on') {
+      // The try block keeps let/const/class local, so a second call declaring the same name
+      // does not throw "already declared", and its completion value is the result.
+      // userScripts.execute reports a thrown error as a null result rather than in
+      // InjectionResult.error (live test T7), so the catch turns it into a value the
+      // check below can see.
+      const results = await chrome.userScripts.execute({
+        target,
+        js: [{ code: 'try {\n' + script + '\n} catch (e) { ({ __tethernet_error: (e && e.message) || String(e) }) }' }],
+        world: world || DEFAULT_USER_SCRIPT_WORLD,
+      });
+      const r = results?.[0];
+      if (r?.error) throw new Error(r.error);
+      rawResult = r?.result;
+    } else {
+      const results = await chrome.scripting.executeScript({
+        target,
+        func: (code) => {
+          try { return eval(code); }
+          catch (e) { return { __tethernet_error: e.message }; }
+        },
+        args: [script],
+        world: 'MAIN'
+      });
+
+      rawResult = results?.[0]?.result;
+    }
+
     if (rawResult && typeof rawResult === 'object' && '__tethernet_error' in rawResult) {
       // The page's JS threw. Returning it as a value put the message in the envelope's
       // `result` slot, so the MCP layer reported the failed script as a success.
@@ -1033,7 +1076,19 @@ async function handleExecuteScriptViaAPI(params) {
   } catch (error) {
     // Rethrow so injection failures — and rejected promises from wait_for_element /
     // wait_for_text — reach the MCP layer as errors instead of as green results.
-    throw error instanceof Error ? error : new Error(String(error));
+    const err = error instanceof Error ? error : new Error(String(error));
+    if (err.message.includes('unsafe-eval') && state !== 'on') {
+      if (state === 'off') {
+        const major = parseInt(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1], 10);
+        const toggle = major < 138
+          ? 'Turn on Developer mode at chrome://extensions'
+          : `Turn on "Allow User Scripts" for Tethernet at chrome://extensions/?id=${chrome.runtime.id}`;
+        err.message += ` This page blocks eval. ${toggle}, then retry.`;
+      } else if (state === 'old') {
+        err.message += ' This page blocks eval. Running it needs Chrome 135 or later with "Allow User Scripts" turned on.';
+      }
+    }
+    throw err;
   }
 }
 
@@ -2243,16 +2298,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       let data = result['site:' + domain];
       if (typeof data === 'string') { try { data = JSON.parse(data); } catch(e) { return; } }
       if (!data || !Array.isArray(data.autorun) || !data.autorun.length || !data.scripts) return;
+      const state = await userScriptsState();
       for (const name of data.autorun) {
         const code = data.scripts[name];
         if (typeof code !== 'string') continue;
         try {
-          await chrome.scripting.executeScript({
-            target: { tabId },
-            world: 'MAIN',
-            func: (c) => { (new Function(c))(); },
-            args: [code],
-          });
+          if (state === 'on') {
+            // Function wrapper, not a block: matches new Function(c), where a top-level
+            // return is legal and declarations stay local. The try/catch surfaces a thrown
+            // error, which userScripts.execute otherwise reports as a null result.
+            const results = await chrome.userScripts.execute({
+              target: { tabId },
+              js: [{ code: 'try { (function(){\n' + code + '\n})(); } catch (e) { ({ __tethernet_error: (e && e.message) || String(e) }) }' }],
+              world: 'MAIN',
+            });
+            const r = results?.[0];
+            if (r?.error) throw new Error(r.error);
+            if (r?.result && typeof r.result === 'object' && '__tethernet_error' in r.result) {
+              throw new Error(r.result.__tethernet_error);
+            }
+          } else {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              world: 'MAIN',
+              func: (c) => { (new Function(c))(); },
+              args: [code],
+            });
+          }
           console.log(`[Tethernet] Autorun: ran "${name}" in tab ${tabId}`);
         } catch(e) {
           console.warn(`[Tethernet] Autorun error "${name}":`, e.message);
@@ -2292,6 +2364,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           title: currentTab.title,
           contentScriptReady
         } : null
+      });
+    });
+    return true;
+  }
+
+  if (message.type === 'get_user_scripts_state') {
+    userScriptsState().then(state => {
+      const major = parseInt(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1], 10);
+      sendResponse({
+        state,
+        chromeMajor: Number.isNaN(major) ? null : major,
+        extensionId: chrome.runtime.id,
       });
     });
     return true;

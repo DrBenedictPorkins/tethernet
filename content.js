@@ -140,7 +140,9 @@
     el.dispatchEvent(new KeyboardEvent('keypress', opts));
     el.dispatchEvent(new KeyboardEvent('keyup', opts));
     // For Enter on a form input, trigger real form submission (works from isolated world,
-    // no unsafe-eval needed — bypasses CSP restriction that blocks execute_script)
+    // no unsafe-eval needed — bypasses CSP restriction that blocks execute_script).
+    // Still needed when "Allow User Scripts" is off, since execute_script then falls
+    // back to eval; with it on, execute_script works on strict-CSP pages too.
     if (params.key === 'Enter' &&
         (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') &&
         el.type !== 'button' && el.type !== 'submit' && el.type !== 'reset') {

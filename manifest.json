@@ -13,7 +13,8 @@
     "offscreen",
     "debugger",
     "windows",
-    "downloads"
+    "downloads",
+    "userScripts"
   ],
   "host_permissions": [
     "<all_urls>"
