@@ -77,6 +77,43 @@ function sendToServer(data) {
   chrome.runtime.sendMessage({ type: 'ws_send', data }).catch(() => {});
 }
 
+// --- Side panel requests ---
+// The side panel asks the server for a site's specs and scripts and runs scripts through
+// it. Requests go out as panel_request events; the server answers each with a
+// panel_response command carrying the same id.
+const PANEL_TIMEOUT_MS = 180000;
+const panelPending = new Map();   // id -> { respond, timer }
+let panelSeq = 0;
+
+function startPanelRequest(op, params, respond) {
+  if (connectionState !== 'connected') { respond({ error: 'not_connected' }); return; }
+  const id = `p${Date.now().toString(36)}${(panelSeq++).toString(36)}`;
+  const timer = setTimeout(() => {
+    panelPending.delete(id);
+    respond({ error: 'No answer from the Tethernet server.' });
+  }, PANEL_TIMEOUT_MS);
+  panelPending.set(id, { respond, timer });
+  sendToServer({ type: 'panel_request', id, op, params });
+}
+
+function settlePanelRequest(params) {
+  const entry = panelPending.get(params && params.id);
+  if (!entry) return { ok: false };
+  panelPending.delete(params.id);
+  clearTimeout(entry.timer);
+  entry.respond(params.error ? { error: params.error } : { result: params.result });
+  return { ok: true };
+}
+
+// The connection dropped: nothing in flight will be answered.
+function failPanelRequests() {
+  for (const [id, entry] of panelPending) {
+    clearTimeout(entry.timer);
+    entry.respond({ error: 'not_connected' });
+    panelPending.delete(id);
+  }
+}
+
 // --- Icon management (uses OffscreenCanvas — works in service workers) ---
 
 const ICON_SIZES = [16, 32, 48, 96];
@@ -352,7 +389,7 @@ async function handleServerCommand(action, params) {
     delete params._internal;
     delete params._activityAs;
   }
-  const activityId = internal ? null : await self.TethernetActivity.begin(shownAs || action, shownUrl);
+  const activityId = internal ? null : await self.TethernetActivity.begin(shownAs || action, shownUrl, params && params.tabId);
   let result;
   try {
     result = await routeServerCommand(action, params);
@@ -364,7 +401,8 @@ async function handleServerCommand(action, params) {
   // Content-script handlers report failure as { error } rather than throwing.
   const softError = result && typeof result === 'object' && !Array.isArray(result) && typeof result.error === 'string'
     ? result.error : null;
-  self.TethernetActivity.end(activityId, softError);
+  const createdTab = action === 'create_tab' && result && typeof result === 'object' ? result.tabId : null;
+  self.TethernetActivity.end(activityId, softError, { tabId: createdTab });
   if (tabUrl) self.TethernetObserver.observeCommand(action, params, result, tabUrl);
   return attachHints(action, result);
 }
@@ -376,6 +414,9 @@ async function routeServerCommand(action, params) {
 
     case 'sync_page_fixes':
       return self.TethernetPageFix.sync(params);
+
+    case 'panel_response':
+      return settlePanelRequest(params);
 
     case 'watch_element':
       return self.TethernetWatcher.watchElement(params);
@@ -2273,6 +2314,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'ws_closed') {
     connectionState = 'disconnected';
+    failPanelRequests();
     connectedAt = null;
     sessionInfo = null;
     updateIcon();
@@ -2373,6 +2415,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (domain && connectionState === 'connected') sendToServer({ type: 'open_overview', domain, section });
     sendResponse({ ok: connectionState === 'connected' });
     return false;
+  }
+
+  if (message.type === 'panel_request') {
+    startPanelRequest(String(message.op || ''), message.params || {}, sendResponse);
+    return true;
   }
 
   if (message.type === 'get_activity') {

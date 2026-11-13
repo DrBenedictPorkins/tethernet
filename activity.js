@@ -15,10 +15,10 @@
   'use strict';
 
   const KEY = 'tethernetActivity';
-  const LOG_MAX = 4;
+  const LOG_MAX = 50;                // the popup shows 4; the side panel filters by tab
   const BUSY_BADGE_DELAY_MS = 250;   // a 20ms command should not flicker the icon
   // Plumbing between server and extension, not work the user would recognise.
-  const INTERNAL = new Set(['note_site_info', 'sync_page_fixes']);
+  const INTERNAL = new Set(['note_site_info', 'sync_page_fixes', 'panel_response']);
 
   const BADGE = {
     busy: { text: '•••', color: '#ff6b35' },
@@ -28,7 +28,7 @@
 
   let state = fresh(null);
   let loaded = null;
-  const inflight = new Map();         // id -> { action, domain, startedAt }
+  const inflight = new Map();         // id -> { action, domain, tabId, startedAt }
   let nextId = 1;
   let busyTimer = null;
   let busyBadge = false;
@@ -40,7 +40,7 @@
       commands: 0,
       errors: 0,
       totalMs: 0,
-      log: [],                // newest first: { action, domain, ok, ms, error, t }
+      log: [],                // newest first: { action, domain, tabId, ok, ms, error, t }
       site: null,             // last domain a command targeted
       lastError: false,       // last finished command failed
       lastEndAt: null,
@@ -74,8 +74,9 @@
     const current = running.length ? running[running.length - 1] : null;
     return {
       phase: current ? 'executing' : 'idle',
-      current: current ? { action: current.action, domain: current.domain, startedAt: current.startedAt } : null,
+      current: current ? { action: current.action, domain: current.domain, tabId: current.tabId, startedAt: current.startedAt } : null,
       inflight: running.length,
+      running: running.map(r => ({ action: r.action, domain: r.domain, tabId: r.tabId, startedAt: r.startedAt })),
       commands: state.commands,
       errors: state.errors,
       avgMs: state.commands ? Math.round(state.totalMs / state.commands) : null,
@@ -103,13 +104,15 @@
     if (b) chrome.action.setBadgeBackgroundColor({ color: b.color }).catch(() => {});
   }
 
-  async function begin(action, tabUrl) {
+  // tabId: the tab the command acts on, when it names one. The side panel uses it to show
+  // only the work on its own tab.
+  async function begin(action, tabUrl, tabId) {
     if (INTERNAL.has(action)) return null;
     await load();
     const id = nextId++;
     const domain = tabUrl ? domainOf(tabUrl) : null;
     if (domain) state.site = domain;
-    inflight.set(id, { action, domain, startedAt: Date.now() });
+    inflight.set(id, { action, domain, tabId: tabId == null ? null : Number(tabId), startedAt: Date.now() });
     if (!busyTimer) {
       busyTimer = setTimeout(() => { busyTimer = null; busyBadge = true; refreshBadge(); }, BUSY_BADGE_DELAY_MS);
     }
@@ -117,10 +120,12 @@
     return id;
   }
 
-  function end(id, error) {
+  // info.tabId: a tab the command created (create_tab), known only from its result.
+  function end(id, error, info) {
     if (id == null) return;
     const run = inflight.get(id);
     if (!run) return;
+    if (info && info.tabId != null && run.tabId == null) run.tabId = Number(info.tabId);
     inflight.delete(id);
     const ms = Date.now() - run.startedAt;
     const ok = !error;
@@ -129,7 +134,7 @@
     if (!ok) state.errors++;
     state.lastError = !ok;
     state.lastEndAt = Date.now();
-    state.log.unshift({ action: run.action, domain: run.domain, ok, ms, error: ok ? null : String(error).slice(0, 120), t: state.lastEndAt });
+    state.log.unshift({ action: run.action, domain: run.domain, tabId: run.tabId, ok, ms, error: ok ? null : String(error).slice(0, 120), t: state.lastEndAt });
     state.log.length = Math.min(state.log.length, LOG_MAX);
     if (!inflight.size) {
       clearTimeout(busyTimer);
@@ -154,13 +159,14 @@
     await load();
     const domain = String((params && params.domain) || '').replace(/^www\./, '');
     if (!domain) return { ok: false };
-    state.siteInfo[domain] = {
-      specs: Number(params.specs) || 0,
-      scripts: Number(params.scripts) || 0,
-    };
+    const next = { specs: Number(params.specs) || 0, scripts: Number(params.scripts) || 0 };
+    const prev = state.siteInfo[domain];
+    // Unchanged counts are not news; broadcasting them would make listeners reload for nothing.
+    if (prev && prev.specs === next.specs && prev.scripts === next.scripts) return { ok: true, changed: false };
+    state.siteInfo[domain] = next;
     persist();
     broadcast('site');
-    return { ok: true };
+    return { ok: true, changed: true };
   }
 
   async function get() {

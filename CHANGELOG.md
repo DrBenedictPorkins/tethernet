@@ -59,6 +59,13 @@
   scripts resolve with an error value instead of rejecting. A caller's own script that ends in
   a rejected promise still returns `null` with the toggle on.
 
+- **Side panel.** Opened from the popup footer, it follows the active tab and shows the
+  site's saved scripts (a form built from `@args`, a Run button; the server runs the script on
+  the tab; file results go to `~/Downloads/Tethernet/<domain>/`), its site specs (read-only)
+  and its page fixes with the per-site switch. It also shows the Claude → Tethernet → Page
+  activity for the current site, with other sites' work dimmed, and a command log that
+  switches between this site and all. Adds the `sidePanel` permission.
+
 ### Changed
 - `get_cookies` omits cookie values unless `includeValues: true`; it reports `valueLength`.
 - `stop_network_capture` returns a summary of the capture.
@@ -68,6 +75,8 @@
 - A script whose final expression is a rejected promise now returns the error instead of
   `null`.
 - "Note reminders" are now "Site spec reminders".
+- The activity log records the tab each command acted on and keeps the last 50 commands; the
+  popup still shows four. Site spec and script counts are re-sent only when they change.
 
 ### Fixed
 - `get_active_tab` picked the active tab of a window that was not focused.

@@ -16,7 +16,8 @@
     "downloads",
     "userScripts",
     "alarms",
-    "notifications"
+    "notifications",
+    "sidePanel"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -38,6 +39,9 @@
       "all_frames": true
     }
   ],
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
   "action": {
     "default_popup": "popup/popup.html",
     "default_icon": {

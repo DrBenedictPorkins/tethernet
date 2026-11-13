@@ -34,7 +34,7 @@ function load() {
   return { act: ctx.TethernetActivity, session, sent, badge, timers };
 }
 
-test('counts commands, errors and keeps the last four newest first', async () => {
+test('counts commands, errors and keeps the log newest first', async () => {
   const { act } = load();
   for (const name of ['a', 'b', 'c', 'd', 'e']) {
     const id = await act.begin(name, 'https://www.example.com/x');
@@ -43,7 +43,7 @@ test('counts commands, errors and keeps the last four newest first', async () =>
   const s = await act.get();
   assert.equal(s.commands, 5);
   assert.equal(s.errors, 1);
-  assert.deepEqual([...s.log.map(e => e.action)], ['e', 'd', 'c', 'b']);
+  assert.deepEqual([...s.log.map(e => e.action)], ['e', 'd', 'c', 'b', 'a']);
   assert.equal(s.log[2].error, 'boom');
   assert.equal(s.site, 'example.com');
   assert.equal(s.phase, 'idle');
@@ -104,4 +104,27 @@ test('state survives a worker restart through storage.session', async () => {
   const vm2 = load();
   Object.assign(vm2.session, first.session);
   assert.equal((await vm2.act.get()).commands, 1);
+});
+
+test('records the tab a command acts on, and a tab create_tab made', async () => {
+  const { act } = load();
+  const id = await act.begin('get_page_text', 'https://a.com/', 12);
+  let s = await act.get();
+  assert.equal(s.current.tabId, 12);
+  assert.equal(s.running[0].tabId, 12);
+  act.end(id, null);
+  act.end(await act.begin('create_tab', 'https://b.com/', undefined), null, { tabId: 40 });
+  s = await act.get();
+  assert.deepEqual([...s.log.map(e => e.tabId)], [40, 12]);
+});
+
+test('site counts broadcast only when they change', async () => {
+  const { act, sent } = load();
+  await act.noteSiteInfo({ domain: 'a.com', specs: 1, scripts: 2 });
+  const n = sent.length;
+  assert.equal((await act.noteSiteInfo({ domain: 'www.a.com', specs: 1, scripts: 2 })).changed, false);
+  assert.equal(sent.length, n);
+  await act.noteSiteInfo({ domain: 'a.com', specs: 1, scripts: 3 });
+  assert.equal(sent.length, n + 1);
+  assert.equal((await act.get()).sites['a.com'].scripts, 3);
 });

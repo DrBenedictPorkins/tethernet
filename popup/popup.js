@@ -288,7 +288,7 @@ function initMainUI() {
       log.replaceChildren(li);
     } else {
       const newestBefore = prev && prev.log && prev.log[0] ? prev.log[0].t : null;
-      log.replaceChildren(...a.log.map((e, i) => {
+      log.replaceChildren(...a.log.slice(0, 4).map((e, i) => {
         const li = document.createElement('li');
         if (i === 0 && newestBefore != null && e.t !== newestBefore) li.className = 'new';
         const mark = document.createElement('span'); mark.className = e.ok ? 'ok' : 'no'; mark.textContent = e.ok ? '✓' : '✗';
@@ -479,6 +479,14 @@ function initMainUI() {
       }
     })
     .catch(() => { connectionState = 'disconnected'; renderConnection(); });
+
+  // sidePanel.open must run inside the click, so the window id is looked up beforehand.
+  let windowId = null;
+  chrome.windows.getCurrent().then(w => { windowId = w.id; }).catch(() => {});
+  $('sidepanel-btn').addEventListener('click', () => {
+    if (windowId == null || !chrome.sidePanel) return;
+    chrome.sidePanel.open({ windowId }).then(() => window.close()).catch(() => {});
+  });
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === 'state_changed') {

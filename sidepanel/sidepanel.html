@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tethernet</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="hdr">
+    <h1>Tethernet</h1>
+    <span id="conn" class="conn off"><i></i><span id="conn-text">Disconnected</span></span>
+  </header>
+
+  <section id="pipe" class="pipe" data-state="off" aria-live="polite">
+    <div class="lane">
+      <span class="node n-claude">Claude</span>
+      <span class="wire w1"><i></i></span>
+      <span class="node n-tn">Tethernet</span>
+      <span class="wire w2"><i></i></span>
+      <span class="node n-page">Page</span>
+    </div>
+    <div class="ret"><i></i></div>
+    <div class="status">
+      <span id="st" class="st">Not connected</span>
+      <span class="what-wrap"><span id="what" class="what"></span><span id="where" class="where"></span></span>
+      <span id="elapsed" class="t"></span>
+    </div>
+  </section>
+
+  <section class="activity">
+    <div class="act-head">
+      <div class="scope" role="group" aria-label="Commands shown">
+        <button id="scope-tab" type="button" class="on" aria-pressed="true">This site</button>
+        <button id="scope-all" type="button" aria-pressed="false">All</button>
+      </div>
+      <span id="act-stats" class="act-stats"></span>
+    </div>
+    <ul id="log" class="log"></ul>
+  </section>
+
+  <div id="site-row" class="site-row">
+    <span id="site-tile" class="tile">?</span>
+    <b id="site-name">No site</b>
+    <span class="sub">follows the active tab</span>
+  </div>
+
+  <nav class="tabsbar" role="tablist">
+    <button id="tab-scripts" class="on" data-tab="scripts" role="tab" aria-selected="true">Scripts<span id="n-scripts" class="n"></span></button>
+    <button id="tab-specs" data-tab="specs" role="tab" aria-selected="false">Specs<span id="n-specs" class="n"></span></button>
+    <button id="tab-fixes" data-tab="fixes" role="tab" aria-selected="false">Page fixes<span id="n-fixes" class="n"></span></button>
+  </nav>
+
+  <main>
+    <section id="pane-scripts" class="pane" data-pane="scripts"></section>
+    <section id="pane-specs" class="pane" data-pane="specs" hidden></section>
+    <section id="pane-fixes" class="pane" data-pane="fixes" hidden></section>
+  </main>
+
+  <script src="panel-lib.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
