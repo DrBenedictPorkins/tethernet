@@ -1,0 +1,90 @@
+---
+title: "Proposal: run site scripts from the popup"
+date: 2026-11-13
+status: proposal, not built
+---
+
+## Problem
+
+Saved site scripts (for example `chatgpt.com/find`, `chatgpt.com/fetch-chat`) can only be run by asking Claude. Running a known script needs no judgment, so Claude is unnecessary for it.
+
+Injecting buttons into the site itself (the Tampermonkey approach) is rejected: it depends on the site's HTML and CSS, and breaks without notice when the site changes.
+
+## Proposal
+
+The popup's "This site" section lists the site's scripts that are marked as actions. One click runs the script on the current tab and reports the result in the popup.
+
+```
+THIS SITE
+[C] chatgpt.com                    1 spec  3 scripts
+    Export this chat          ▸
+    Find chats by title       ▸
+```
+
+## Marking a script as an action
+
+A new optional header tag. Scripts without it do not appear in the popup.
+
+```js
+/**
+ * @name export-chat
+ * @description Saves the open conversation as Markdown.
+ * @action Export this chat
+ * @world MAIN
+ * @output file
+ */
+```
+
+- `@action <label>`: the button text.
+- v1 runs only scripts whose `@args` are absent or all optional. Scripts with required arguments stay Claude-only until there is an argument form (see Later).
+
+## Where the script runs: decision needed
+
+**Option A: the extension holds the actions (recommended).** The server sends action scripts to the extension with the page-fix list on every connect and after every change. The popup runs them without the server.
+
+- Works when Claude Code is not running.
+- Same delivery path as page fixes; no new connection behaviour.
+- File output goes through `chrome.downloads` into `Downloads/Tethernet/<domain>/`. Chrome cannot write anywhere else.
+
+**Option B: the server runs them.** The popup sends `run_action` to the server over the existing socket, as the spec and script counts do now. The server runs it like `run_script`.
+
+- Needs Claude Code running and connected.
+- File output can go anywhere on disk.
+- Scripts are always read fresh from disk.
+
+## Results
+
+- `@output inline`: the popup shows a short summary (count, first lines). A "View" link opens the full result in a tab.
+- `@output file`: the popup shows "Saved to …" with the file name.
+- Errors: the popup shows the script's error message. The user clicked, so the failure is reported to them.
+- The run appears in the popup's command log as `action: <name>`.
+
+## Security
+
+- Only scripts from the user's own scripts directory are listed. Nothing is fetched from elsewhere.
+- Scripts run with the user's logged-in session, exactly as `run_script` does today.
+- Existing rule kept: a script never returns a session token or credential. Results shown in the popup or written to a file follow the same rule.
+
+## Fragility
+
+Scripts still break when a site changes. Guidance for action scripts:
+
+- Prefer the site's own API (as the ChatGPT scripts do) over reading the page's HTML.
+- On failure, the popup error names the script, so the fix is "update that script".
+
+## Out of scope
+
+- Buttons or menus injected into the site's page.
+- Pushing anything into a Claude session (channels).
+- Scripts that run on a schedule.
+
+## Later
+
+- Argument form: generated from `@args`, for scripts with required inputs.
+- Show actions in the overview page as well.
+
+## Open questions
+
+1. Option A or Option B?
+2. Should the popup also offer page-fix scripts as one-shot "run now" actions?
+3. Label wording: "Actions" as a section, or listed under "This site"?
