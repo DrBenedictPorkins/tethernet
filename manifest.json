@@ -14,7 +14,9 @@
     "debugger",
     "windows",
     "downloads",
-    "userScripts"
+    "userScripts",
+    "alarms",
+    "notifications"
   ],
   "host_permissions": [
     "<all_urls>"

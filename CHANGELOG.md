@@ -3,6 +3,39 @@
 ## [Unreleased]
 
 ### Added
+- **Site specs.** Durable, verified facts per site (`profile`, `api`, `dom`, `storage`,
+  `workflow`) in `~/.tethernet/sites/<domain>/specs.json`, via `get_site_specs`,
+  `save_site_spec` and `delete_site_spec`. A site's specs reach Claude with its first tool
+  call on that site. They replace `site:<domain>` notes.
+- **Site observations.** The extension records, per site Tethernet has worked on, the API
+  endpoints the page called and the selectors that worked. Read with `get_site_observations`,
+  cleared with `clear_site_observations`. No query strings, headers or bodies are kept.
+- **Playbooks.** Reusable task prompts exposed as slash commands (`/mcp__tethernet__<name>`).
+  Fourteen ship with the server; `save_playbook` writes the user's own to
+  `~/.tethernet/playbooks`.
+- **Element watches.** `watch_element`, `get_watch_status`, `cancel_watch` and `notify`
+  report a change on a page with no model in the loop, by MutationObserver or by a timed
+  re-read (`chrome.alarms`). Adds the `alarms` and `notifications` permissions.
+- **Script registry.** `list_scripts` and `run_script` run saved per-site scripts from
+  `~/.tethernet/scripts/<domain>/` (or `TETHERNET_SCRIPTS_DIR`). `execute_script` takes
+  `file`, `args` and `outFile`; script text and large results stay out of the conversation.
+- **Page fixes.** `save_page_fix` and `set_page_fix` keep a script running on every load of a
+  site, registered with `chrome.userScripts`, with or without a Claude session. Optional path
+  pattern, run time, and re-run on DOM changes. The popup shows the site's fixes with a
+  per-site switch.
+- **`show_overview`.** Opens a read-only page listing every playbook (with its prompt text),
+  site spec and script.
+- **Popup redesign.** Shows the connected session, a Claude → Tethernet → Page activity
+  indicator, the current tab's site with its spec and script counts, session stats and the
+  last four commands. The toolbar badge shows busy, recording or error. Disconnected, the
+  site and stats sections are greyed out. A spec or script count opens the overview at that
+  site.
+- **Connecting.** `get_connection_info({ copyToClipboard: true })` puts `host:port` on the
+  clipboard; the popup's port box accepts a port, `host:port` or a `ws://` URL.
+- `navigate` waits for the top frame to finish loading (`timeout`, default 30s) and returns
+  the final URL and title.
+- `get_page_text` takes `maxLength` (default 20,000) and says when it truncated.
+
 - **`execute_script` works on pages whose CSP blocks eval.** It injected `eval(code)` into the
   page with `chrome.scripting`, and `eval` is subject to the page's CSP, so sites without
   `'unsafe-eval'` (chatgpt.com among them) refused every script. When the user turns on
@@ -26,12 +59,30 @@
   scripts resolve with an error value instead of rejecting. A caller's own script that ends in
   a rejected promise still returns `null` with the toggle on.
 
+### Changed
+- `get_cookies` omits cookie values unless `includeValues: true`; it reports `valueLength`.
+- `stop_network_capture` returns a summary of the capture.
+- `find_in_capture` searches URLs, headers and bodies by default.
+- `find_beacons` returns per-vendor counts, hosts and three sample URLs instead of every URL.
+- `get_intercepted_requests` says when the page reloaded and the hook is gone.
+- A script whose final expression is a rejected promise now returns the error instead of
+  `null`.
+- "Note reminders" are now "Site spec reminders".
+
 ### Fixed
+- `get_active_tab` picked the active tab of a window that was not focused.
+- The end-of-capture hint named the wrong site.
+- The server's own `list_tabs` lookups showed in the popup as Claude's commands.
+
 - **Popup said "Reload Needed" on pages no reload could fix.** The protected-URL list covered
   `chromewebstore.google.com` but not the legacy `chrome.google.com/webstore` path, which
   Chrome still blocks content scripts on — so the Web Store developer console, among others,
   reported as a broken tab rather than a protected one. The same gap sat in the service
   worker's restricted-URL check for `take_screenshot`.
+
+### Removed
+- `site:<domain>` notes and the notes page (`report/notes.html`), replaced by site specs.
+- The old autorun of scripts stored in site notes, replaced by page fixes.
 
 ## [1.3.0] — 2026-09-20
 

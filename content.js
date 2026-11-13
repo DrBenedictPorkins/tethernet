@@ -435,17 +435,6 @@
     return { matches, description, totalCandidates: candidates.length };
   }
 
-  // --- Autorun: ask service worker to execute site scripts in page's main world ---
-  // Top frame only. The script now runs in all frames (so frameId-targeted tools can
-  // reach iframes), but autorun must still fire once per page — not once per iframe.
-  // Retry once after 500ms in case the SW was asleep when the first message was sent.
-  if (window.top === window) {
-    const autorunMsg = { type: 'autorun_check', hostname: location.hostname };
-    chrome.runtime.sendMessage(autorunMsg).catch(() =>
-      setTimeout(() => chrome.runtime.sendMessage(autorunMsg).catch(() => {}), 500)
-    );
-  }
-
   chrome.runtime.sendMessage({ type: 'content_script_ready' }).catch(() => {});
 
   // --- Passive interaction tracking ---

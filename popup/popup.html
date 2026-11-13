@@ -7,115 +7,98 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <div class="logo">
-        <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="16" cy="16" r="14" stroke="#ff6b35" stroke-width="2"/>
-          <path d="M16 8 L16 24 M10 16 L22 16" stroke="#ff6b35" stroke-width="2" stroke-linecap="round"/>
-        </svg>
+  <div class="hdr">
+    <svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <circle cx="16" cy="16" r="14" stroke="#ff6b35" stroke-width="2"/>
+      <path d="M16 8 L16 24 M10 16 L22 16" stroke="#ff6b35" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <h1>Tethernet</h1>
+    <span id="conn" class="conn off"><span class="dot"></span><span id="conn-text">Disconnected</span></span>
+    <button id="disconnect-btn" class="iconbtn hidden" title="Disconnect" aria-label="Disconnect">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v10"/><path d="M5.6 6.6a9 9 0 1 0 12.8 0"/></svg>
+    </button>
+  </div>
+
+  <!-- Shown when consent NOT granted -->
+  <div id="consent-required" class="sec consent hidden">
+    <p class="consent-title">Tethernet is not enabled</p>
+    <p class="consent-desc">Before using Tethernet, you must review and accept the data access permissions.</p>
+    <button id="open-onboarding" class="primary">Review &amp; Enable</button>
+  </div>
+
+  <!-- Shown when consent IS granted -->
+  <div id="main-ui" class="hidden">
+    <div id="who" class="who hidden"></div>
+
+    <div id="pipe" class="pipe" data-state="idle">
+      <div id="lane" class="lane">
+        <span class="node n-claude">Claude</span>
+        <span class="wire w1"><i></i></span>
+        <span class="node n-tn">Tethernet</span>
+        <span class="wire w2"><i></i></span>
+        <span class="node n-page">Page</span>
       </div>
-      <div class="title">
-        <h1>Tethernet</h1>
-        <p class="subtitle">Browser Bridge</p>
+      <div id="ret" class="ret"><i></i></div>
+      <div id="status-row" class="status">
+        <span id="st" class="st">Idle</span>
+        <span class="what-wrap"><span id="what" class="what"></span><span id="where" class="where"></span></span>
+        <span id="elapsed" class="t"></span>
+      </div>
+      <div id="connect-form" class="connect hidden">
+        <input type="text" id="server-hostport" placeholder="Paste localhost:PORT" autocomplete="off" spellcheck="false" aria-label="Server port">
+        <button id="connect-btn" class="primary">Connect</button>
       </div>
     </div>
 
-    <!-- Shown when consent NOT granted -->
-    <div id="consent-required" class="consent-required hidden">
-      <div class="consent-prompt">
-        <p class="consent-title">Tethernet is not enabled</p>
-        <p class="consent-desc">Before using Tethernet, you must review and accept the data access permissions.</p>
-        <button id="open-onboarding" class="enable-btn">Review &amp; Enable</button>
+    <div id="site-sec" class="sec hidden">
+      <div id="site-label" class="label">Working on</div>
+      <div class="site">
+        <span id="site-tile" class="tile"></span>
+        <b id="site-name"></b>
+        <span id="site-chips" class="chips"></span>
       </div>
     </div>
 
-    <!-- Shown when consent IS granted -->
-    <div id="main-ui">
-      <div class="status-section">
-        <div class="status-row">
-          <div class="status-label">Status:</div>
-          <div id="status" class="status-badge disconnected">Disconnected</div>
-        </div>
-        <div id="connection-time" class="connection-time hidden"></div>
+    <div id="stats-sec" class="sec hidden">
+      <div id="stats-label" class="label">This session</div>
+      <div class="stats">
+        <div class="stat"><div id="n-cmds" class="n">0</div><div class="k">commands</div></div>
+        <div id="err-stat" class="stat"><div id="n-errs" class="n">0</div><div class="k">errors</div></div>
+        <div class="stat"><div id="n-avg" class="n">—</div><div class="k">avg time</div></div>
       </div>
+      <ul id="log" class="log"></ul>
+    </div>
 
-      <div id="userscripts-notice" class="reload-notice userscripts-notice hidden">
+    <div class="sec">
+      <div class="row">
+        <span class="grow" title="Silently captures API calls and interactions as you browse">Passive capture</span>
+        <span id="passive-count" class="cnt hidden"></span>
+        <button id="passive-report-btn" class="link hidden">Report</button>
+        <label class="toggle"><input type="checkbox" id="passive-toggle" aria-label="Passive capture"><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <span class="grow" title="Tells Claude when something on a site is worth saving as a site spec">Site spec reminders</span>
+        <label class="toggle"><input type="checkbox" id="hints-toggle" aria-label="Site spec reminders"><span class="slider"></span></label>
+      </div>
+      <div id="fix-row" class="row hidden">
+        <span id="fix-label" class="grow">Page fixes</span>
+        <label class="toggle"><input type="checkbox" id="fix-toggle" aria-label="Page fixes on this site"><span class="slider"></span></label>
+      </div>
+      <div id="reload-notice" class="warn hidden">
+        <span>This tab needs a reload</span>
+        <button id="reload-btn" class="primary small">Reload</button>
+      </div>
+      <div id="userscripts-notice" class="warn hidden">
         <span id="userscripts-text"></span>
-        <button id="userscripts-btn" class="reload-btn">Open settings</button>
-        <span id="userscripts-url" class="userscripts-url hidden"></span>
-      </div>
-
-      <div class="session-section">
-        <div class="session-header">
-          <span class="info-label">Session</span>
-        </div>
-        <div id="session-info" class="session-info">
-          <span class="session-none">No session connected</span>
-        </div>
-      </div>
-
-      <div class="connect-section">
-        <div class="connect-form">
-          <input type="text" id="server-hostport" class="hostport-input"
-                 placeholder="PORT or localhost:PORT" autocomplete="off" spellcheck="false"/>
-          <button id="connect-btn" class="connect-btn">Connect</button>
-        </div>
-        <button id="disconnect-btn" class="disconnect-btn hidden">Disconnect</button>
-      </div>
-
-      <div class="tab-section">
-        <div class="tab-header">
-          <span class="info-label">Current Tab:</span>
-          <span id="tab-status" class="tab-badge ready">Ready</span>
-        </div>
-        <div class="tab-id-row">
-          <span class="info-label">Tab ID:</span>
-          <span id="tab-id-value" class="tab-id-value">—</span>
-        </div>
-        <div id="tab-info" class="tab-info"></div>
-        <div id="reload-notice" class="reload-notice hidden">
-          <span>Content script not loaded</span>
-          <button id="reload-btn" class="reload-btn">Reload Page</button>
-        </div>
-      </div>
-
-      <div class="passive-section">
-        <div class="passive-row">
-          <span class="info-label">Passive Mode</span>
-          <div class="passive-controls">
-            <span id="passive-count" class="passive-count hidden"></span>
-            <label class="toggle">
-              <input type="checkbox" id="passive-toggle" />
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-        </div>
-        <div class="passive-hint">Silently captures API calls and interactions as you browse</div>
-        <button id="passive-report-btn" class="passive-report-btn hidden">View Report</button>
-      </div>
-
-      <div id="hints-section" class="passive-section">
-        <div class="passive-row">
-          <span class="info-label">Note Reminders</span>
-          <div class="passive-controls">
-            <label class="toggle">
-              <input type="checkbox" id="hints-toggle" />
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-        </div>
-        <div class="passive-hint">Tells Claude when something on a site is worth saving as a note</div>
-        <div id="site-notes" class="site-notes"></div>
-        <button id="notes-report-btn" class="passive-report-btn">View Notes</button>
-      </div>
-
-      <div class="consent-granted-section">
-        <button id="revoke-consent-btn" class="revoke-consent-btn">Revoke Data Consent</button>
+        <button id="userscripts-btn" class="primary small">Settings</button>
+        <span id="userscripts-url" class="mono hidden"></span>
       </div>
     </div>
 
-
+    <div class="foot">
+      <span id="version"></span>
+      <button id="revoke-consent-btn" class="link quiet">Revoke consent</button>
+    </div>
   </div>
 
   <script src="popup.js"></script>

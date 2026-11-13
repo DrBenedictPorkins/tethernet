@@ -2,10 +2,10 @@
  * Tethernet Popup Script
  */
 
-const consentRequired = document.getElementById('consent-required');
-const mainUI = document.getElementById('main-ui');
-const openOnboarding = document.getElementById('open-onboarding');
-const revokeConsentBtn = document.getElementById('revoke-consent-btn');
+const $ = (id) => document.getElementById(id);
+
+const consentRequired = $('consent-required');
+const mainUI = $('main-ui');
 
 function showConsentRequired() {
   consentRequired.classList.remove('hidden');
@@ -37,12 +37,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-openOnboarding.addEventListener('click', () => {
+$('open-onboarding').addEventListener('click', () => {
   chrome.tabs.create({ url: chrome.runtime.getURL('onboarding/onboarding.html') });
   window.close();
 });
 
-revokeConsentBtn.addEventListener('click', async () => {
+$('revoke-consent-btn').addEventListener('click', async () => {
   await chrome.storage.local.remove('tethernetConsent');
   chrome.runtime.sendMessage({ type: 'disconnect' }).catch(() => {});
   showConsentRequired();
@@ -54,29 +54,18 @@ function initMainUI() {
   if (mainUIInitialized) return;
   mainUIInitialized = true;
 
-  const statusElement = document.getElementById('status');
-  const sessionInfoElement = document.getElementById('session-info');
-  const tabStatusElement = document.getElementById('tab-status');
-  const tabInfoElement = document.getElementById('tab-info');
-  const tabIdValue = document.getElementById('tab-id-value');
-  const reloadNotice = document.getElementById('reload-notice');
-  const reloadBtn = document.getElementById('reload-btn');
-  const connectionTimeElement = document.getElementById('connection-time');
-  const disconnectBtn = document.getElementById('disconnect-btn');
-  const connectForm = document.querySelector('.connect-form');
-  const serverHostportInput = document.getElementById('server-hostport');
-  const connectBtn = document.getElementById('connect-btn');
+  $('version').textContent = 'v' + chrome.runtime.getManifest().version;
 
-  const passiveToggle = document.getElementById('passive-toggle');
-  const passiveCount = document.getElementById('passive-count');
-  const passiveReportBtn = document.getElementById('passive-report-btn');
-  const hintsToggle = document.getElementById('hints-toggle');
-  const siteNotes = document.getElementById('site-notes');
-  const notesReportBtn = document.getElementById('notes-report-btn');
+  const RECEIVE_MS = 350;   // how long "received" shows before "executing"
+  const RETURN_MS = 700;    // how long "returning" shows before "idle"
 
+  let connectionState = 'disconnected';
   let connectedAt = null;
-  let updateTimer = null;
   let currentTabId = null;
+  let tabSite = null;      // hostname of the tab the popup opened on, when it is a website
+  let activity = null;
+  let phase = 'idle';
+  let phaseTimer = null;
 
   const PROTECTED_URL_PATTERNS = [
     /^about:/,
@@ -92,69 +81,268 @@ function initMainUI() {
     /^view-source:/
   ];
 
-  const statusConfig = {
-    connected: { text: 'Connected', class: 'connected' },
-    connecting: { text: 'Connecting', class: 'connecting' },
-    disconnected: { text: 'Disconnected', class: 'disconnected' }
-  };
-
   function formatDuration(ms) {
-    const seconds = Math.floor(ms / 1000);
-    const minutes = Math.floor(seconds / 60);
-    const hours = Math.floor(minutes / 60);
-    if (hours > 0) return `${hours}h ${minutes % 60}m`;
-    if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
-    return `${seconds}s`;
+    const s = Math.floor(ms / 1000);
+    const m = Math.floor(s / 60);
+    const h = Math.floor(m / 60);
+    if (h > 0) return `${h}h ${m % 60}m`;
+    if (m > 0) return `${m}m`;
+    return `${s}s`;
   }
 
-  function updateConnectionTime() {
-    if (connectedAt) {
-      connectionTimeElement.textContent = `Connected for ${formatDuration(Date.now() - connectedAt)}`;
-      connectionTimeElement.classList.remove('hidden');
-    } else {
-      connectionTimeElement.classList.add('hidden');
-    }
+  function formatMs(ms) {
+    if (ms == null) return '';
+    return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
   }
 
-  function updateSessionInfo(session) {
-    if (!session) {
-      const noSession = document.createElement('span');
-      noSession.className = 'session-none';
-      noSession.textContent = 'No session connected';
-      sessionInfoElement.replaceChildren(noSession);
+  function shortDomain(d) {
+    if (!d) return '—';
+    const parts = d.split('.');
+    return parts.length > 2 ? parts.slice(-2).join('.') : d;
+  }
+
+  // --- connection ---
+
+  function renderConnection() {
+    const conn = $('conn');
+    conn.className = 'conn ' + (connectionState === 'connected' ? '' : connectionState === 'connecting' ? 'connecting' : 'off');
+    $('conn-text').textContent = connectionState === 'connected'
+      ? `Connected${connectedAt ? ' · ' + formatDuration(Date.now() - connectedAt) : ''}`
+      : connectionState === 'connecting' ? 'Connecting' : 'Disconnected';
+    $('disconnect-btn').classList.toggle('hidden', connectionState !== 'connected');
+    const form = $('connect-form');
+    const wasHidden = form.classList.contains('hidden');
+    form.classList.toggle('hidden', connectionState === 'connected');
+    // Ready for a paste the moment the popup opens disconnected.
+    if (wasHidden && connectionState === 'disconnected') $('server-hostport').focus();
+    $('connect-btn').textContent = connectionState === 'connecting' ? 'Connecting…' : 'Connect';
+    // Without a session the site and stats are history, not live state.
+    const live = connectionState === 'connected';
+    $('site-sec').classList.toggle('stale', !live);
+    $('stats-sec').classList.toggle('stale', !live);
+    renderSiteLabel();
+    $('stats-label').textContent = live ? 'This session' : 'Last session';
+    renderPipe();
+  }
+
+  function renderSession(session) {
+    const who = $('who');
+    if (!session || connectionState !== 'connected') { who.classList.add('hidden'); return; }
+    const b = document.createElement('b');
+    b.textContent = session.clientType || 'Claude Code';
+    const mono = document.createElement('span');
+    mono.className = 'mono';
+    mono.textContent = `port ${session.port} · pid ${session.pid}`;
+    who.replaceChildren('Talking to ', b, ` · ${session.projectName || ''}`, mono);
+    who.title = session.cwd || '';
+    who.classList.remove('hidden');
+  }
+
+  // Accepts what people paste: 64226, localhost:64226, or ws://localhost:64226/extension.
+  function parseHostport(raw) {
+    const v = raw.trim().replace(/^wss?:\/\//, '').replace(/\/.*$/, '');
+    if (/^\d{2,5}$/.test(v)) return `localhost:${v}`;
+    const m = /^([a-z0-9.-]+|\[[0-9a-f:]+\]):(\d{2,5})$/i.exec(v);
+    return m ? `${m[1]}:${m[2]}` : null;
+  }
+
+  function doConnect() {
+    const input = $('server-hostport');
+    const hostport = parseHostport(input.value);
+    if (!hostport) {
+      if (input.value.trim()) input.classList.add('bad');
       return;
     }
-    const project = document.createElement('div');
-    project.className = 'session-project';
-    project.textContent = `${session.clientType || 'Claude'} • localhost:${session.port}`;
-    const details = document.createElement('div');
-    details.className = 'session-details';
-    details.textContent = `PID: ${session.pid} • ${session.connectedAt ? formatDuration(Date.now() - session.connectedAt) : ''}`;
-    sessionInfoElement.replaceChildren(project, details);
+    input.classList.remove('bad');
+    const serverUrl = `ws://${hostport}/extension`;
+    chrome.storage.local.set({ tethernetServerUrl: serverUrl });
+    chrome.runtime.sendMessage({ type: 'reconnect', serverUrl }).catch(() => {});
+    connectionState = 'connecting';
+    renderConnection();
   }
 
-  function updateConnectSection(state) {
-    if (state === 'connected') {
-      connectForm.classList.add('hidden');
-      disconnectBtn.classList.remove('hidden');
+  $('connect-btn').addEventListener('click', doConnect);
+  $('server-hostport').addEventListener('keydown', (e) => { if (e.key === 'Enter') doConnect(); });
+  $('disconnect-btn').addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'disconnect' }).catch(() => {});
+  });
+
+  // --- pipeline ---
+
+  function setPhase(p) {
+    phase = p;
+    renderPipe();
+  }
+
+  function renderPipe() {
+    const pipe = $('pipe');
+    const off = connectionState !== 'connected';
+    const a = activity;
+    const cur = a && a.current;
+    const last = a && a.log && a.log[0];
+    let st, what = '', where = '', t = '';
+    let state = off ? 'off' : phase;
+
+    if (off) {
+      st = connectionState === 'connecting' ? 'Connecting' : 'Not connected';
+      what = connectionState === 'connecting' ? 'Reaching Claude Code' : 'Ask Claude to connect Tethernet';
+      where = connectionState === 'connecting' ? '' : 'It copies the port; paste it below';
+    } else if ((phase === 'receiving' || phase === 'executing') && cur) {
+      st = phase === 'receiving' ? 'Received' : 'Executing';
+      what = cur.action;
+      where = phase === 'receiving' ? 'from Claude' : (cur.domain ? `on ${cur.domain}` : '');
+      t = formatMs(Date.now() - cur.startedAt);
+      if (a.inflight > 1) where += ` · ${a.inflight} running`;
+    } else if (phase === 'returning' && last) {
+      st = 'Returning';
+      what = last.action;
+      where = 'result to Claude';
+      t = formatMs(last.ms);
+    } else if (phase === 'error' && last && !last.ok) {
+      st = 'Failed';
+      what = last.action;
+      where = last.error || '';
+      t = formatMs(last.ms);
     } else {
-      connectForm.classList.remove('hidden');
-      disconnectBtn.classList.add('hidden');
-      connectBtn.textContent = state === 'connecting' ? 'Connecting...' : 'Connect';
+      state = 'idle';
+      st = 'Idle';
+      if (last) {
+        what = `last: ${last.action}`;
+        where = `finished ${formatDuration(Date.now() - (a.lastEndAt || Date.now()))} ago · ${last.ok ? 'ok' : 'failed'}`;
+      } else {
+        what = 'Waiting for commands';
+      }
+    }
+    pipe.dataset.state = state;
+    $('st').textContent = st;
+    $('what').textContent = what;
+    $('where').textContent = where;
+    $('where').title = where;
+    $('elapsed').textContent = t;
+  }
+
+  // --- site and stats ---
+
+  // The tab's site when the popup opened on one; otherwise the last site Claude worked on.
+  function shownSite() {
+    return tabSite || (activity && activity.site) || null;
+  }
+
+  function renderSiteLabel() {
+    $('site-label').textContent = tabSite ? 'This site'
+      : connectionState === 'connected' ? 'Working on' : 'Last worked on';
+  }
+
+  function renderActivity(prev) {
+    const a = activity;
+    if (!a) return;
+
+    const siteSec = $('site-sec');
+    const site = shownSite();
+    renderSiteLabel();
+    if (site) {
+      const info = (a.sites && a.sites[site]) || (site === a.site ? a.siteInfo : null);
+      $('site-name').textContent = site;
+      $('site-tile').textContent = site[0] || '?';
+      const chips = [];
+      if (info) {
+        chips.push({ n: info.specs, text: `${info.specs} spec${info.specs === 1 ? '' : 's'}`, section: 'specs' });
+        chips.push({ n: info.scripts, text: `${info.scripts} script${info.scripts === 1 ? '' : 's'}`, section: 'scripts' });
+      }
+      // A non-zero count opens the overview page at this site's specs or scripts.
+      const clickable = connectionState === 'connected';
+      $('site-chips').replaceChildren(...chips.map(({ n, text, section }) => {
+        if (!n || !clickable) {
+          const c = document.createElement('span'); c.className = 'chip'; c.textContent = text; return c;
+        }
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip link-chip';
+        b.textContent = text;
+        b.title = `Show ${site} ${section} on the overview page`;
+        b.addEventListener('click', () => {
+          chrome.runtime.sendMessage({ type: 'popup_open_overview', domain: site, section })
+            .then(() => window.close()).catch(() => {});
+        });
+        return b;
+      }));
+      siteSec.classList.remove('hidden');
+    } else {
+      siteSec.classList.add('hidden');
+    }
+
+    $('stats-sec').classList.toggle('hidden', !a.commands && connectionState !== 'connected');
+    $('n-cmds').textContent = a.commands;
+    $('n-errs').textContent = a.errors;
+    $('err-stat').classList.toggle('bad', a.errors > 0);
+    const avg = $('n-avg');
+    if (a.avgMs == null) avg.textContent = '—';
+    else if (a.avgMs < 1000) { avg.textContent = a.avgMs; const s = document.createElement('small'); s.textContent = 'ms'; avg.append(s); }
+    else { avg.textContent = (a.avgMs / 1000).toFixed(1); const s = document.createElement('small'); s.textContent = 's'; avg.append(s); }
+
+    const log = $('log');
+    if (!a.log.length) {
+      const li = document.createElement('li');
+      const span = document.createElement('span'); span.className = 'empty'; span.textContent = 'No commands yet this session';
+      li.append(span);
+      log.replaceChildren(li);
+    } else {
+      const newestBefore = prev && prev.log && prev.log[0] ? prev.log[0].t : null;
+      log.replaceChildren(...a.log.map((e, i) => {
+        const li = document.createElement('li');
+        if (i === 0 && newestBefore != null && e.t !== newestBefore) li.className = 'new';
+        const mark = document.createElement('span'); mark.className = e.ok ? 'ok' : 'no'; mark.textContent = e.ok ? '✓' : '✗';
+        const act = document.createElement('span'); act.textContent = e.action;
+        const dom = document.createElement('span'); dom.className = 'd'; dom.textContent = shortDomain(e.domain);
+        const ms = document.createElement('span'); ms.className = 'ms'; ms.textContent = e.ok ? formatMs(e.ms) : 'error';
+        if (!e.ok && e.error) li.title = e.error;
+        li.append(mark, act, dom, ms);
+        return li;
+      }));
     }
   }
 
-  function updateStatus(state, _serverUrl, timestamp) {
-    const config = statusConfig[state] || statusConfig.disconnected;
-    statusElement.textContent = config.text;
-    statusElement.className = `status-badge ${config.class}`;
-    connectedAt = timestamp;
-    updateConnectionTime();
-    updateConnectSection(state);
-    if (updateTimer) { clearInterval(updateTimer); updateTimer = null; }
-    if (state === 'connected' && connectedAt) {
-      updateTimer = setInterval(updateConnectionTime, 1000);
+  function onActivity(event, next) {
+    const prev = activity;
+    activity = next;
+    renderActivity(prev);
+    clearTimeout(phaseTimer);
+    if (event === 'begin') {
+      setPhase('receiving');
+      phaseTimer = setTimeout(() => setPhase(activity && activity.current ? 'executing' : 'idle'), RECEIVE_MS);
+    } else if (event === 'end') {
+      if (next.current) { setPhase('executing'); return; }
+      setPhase('returning');
+      phaseTimer = setTimeout(() => setPhase('idle'), RETURN_MS);
+    } else if (event === 'error') {
+      setPhase(next.current ? 'executing' : 'error');
+    } else {
+      setPhase(next.current ? 'executing' : phase === 'error' ? 'error' : 'idle');
     }
+  }
+
+  chrome.runtime.sendMessage({ type: 'get_activity' })
+    .then(a => {
+      if (!a) return;
+      activity = a;
+      renderActivity(null);
+      setPhase(a.current ? 'executing' : a.lastError ? 'error' : 'idle');
+    })
+    .catch(() => {});
+
+  // Elapsed time and "ago" labels keep moving while the popup is open.
+  setInterval(() => {
+    if (connectionState === 'connected') renderConnection();
+    else renderPipe();
+  }, 250);
+
+  // --- tab ---
+
+  function siteOfUrl(url) {
+    try {
+      const u = new URL(url);
+      return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, '') : null;
+    } catch (_) { return null; }
   }
 
   function isProtectedUrl(url) {
@@ -162,216 +350,152 @@ function initMainUI() {
     return PROTECTED_URL_PATTERNS.some(pattern => pattern.test(url));
   }
 
-  function updateTabStatus(currentTab) {
-    if (!currentTab) {
-      tabStatusElement.textContent = 'Unknown';
-      tabStatusElement.className = 'tab-badge not-ready';
-      tabInfoElement.textContent = '';
-      tabIdValue.textContent = '—';
-      reloadNotice.classList.add('hidden');
-      return;
-    }
-    tabIdValue.textContent = currentTab.id != null ? currentTab.id : '—';
-    const isProtected = isProtectedUrl(currentTab.url);
-    const isReady = currentTab.contentScriptReady;
-    tabInfoElement.textContent = currentTab.url || 'No URL';
-    if (isProtected) {
-      tabStatusElement.textContent = 'Protected';
-      tabStatusElement.className = 'tab-badge protected';
-      reloadNotice.classList.add('hidden');
-    } else if (isReady) {
-      tabStatusElement.textContent = 'Ready';
-      tabStatusElement.className = 'tab-badge ready';
-      reloadNotice.classList.add('hidden');
-    } else {
-      tabStatusElement.textContent = 'Reload Needed';
-      tabStatusElement.className = 'tab-badge not-ready';
-      reloadNotice.classList.remove('hidden');
-    }
+  function renderTab(tab) {
+    const show = !!tab && !isProtectedUrl(tab.url) && !tab.contentScriptReady;
+    $('reload-notice').classList.toggle('hidden', !show);
   }
 
-  function doConnect() {
-    const raw = serverHostportInput.value.trim();
-    if (!raw) return;
-    let hostport;
-    if (/^\d+$/.test(raw)) {
-      hostport = `localhost:${raw}`;
-    } else {
-      const parts = raw.split(':');
-      if (parts.length !== 2 || !parts[1] || isNaN(Number(parts[1]))) {
-        serverHostportInput.style.borderColor = '#dc3545';
-        return;
-      }
-      hostport = raw;
-    }
-    serverHostportInput.style.borderColor = '';
-    const serverUrl = `ws://${hostport}/extension`;
-    chrome.storage.local.set({ tethernetServerUrl: serverUrl });
-    chrome.runtime.sendMessage({ type: 'reconnect', serverUrl }).catch(() => {});
-    connectBtn.textContent = 'Connecting...';
+  $('reload-btn').addEventListener('click', () => {
+    if (currentTabId) chrome.tabs.reload(currentTabId).then(() => window.close()).catch(() => {});
+  });
+
+  // --- page fixes ---
+
+  let fixDomain = null;
+
+  function renderPageFixes(info) {
+    const row = $('fix-row');
+    if (!info || !info.fixes || !info.fixes.length) { row.classList.add('hidden'); return; }
+    fixDomain = info.domain;
+    const n = info.fixes.length;
+    $('fix-label').textContent = `${n} page fix${n === 1 ? '' : 'es'} on ${info.domain}`;
+    row.title = info.fixes.map(f => `${f.name}${f.description ? ': ' + f.description : ''}${f.enabled ? '' : ' (off)'}`).join('\n');
+    $('fix-toggle').checked = !!info.enabled;
+    row.classList.remove('hidden');
   }
+
+  function loadPageFixes(url) {
+    chrome.runtime.sendMessage({ type: 'popup_get_page_fixes', url }).then(renderPageFixes).catch(() => {});
+  }
+
+  $('fix-toggle').addEventListener('change', () => {
+    if (!fixDomain) return;
+    chrome.runtime.sendMessage({ type: 'popup_set_page_fixes_enabled', domain: fixDomain, enabled: $('fix-toggle').checked }).catch(() => {});
+  });
+
+  // --- toggles ---
 
   function updatePassiveCount(count) {
-    if (count > 0) {
-      passiveCount.textContent = `${count} captured`;
-      passiveCount.classList.remove('hidden');
-      passiveReportBtn.classList.remove('hidden');
-    } else {
-      passiveCount.classList.add('hidden');
-      passiveReportBtn.classList.add('hidden');
-    }
+    $('passive-count').textContent = count > 0 ? String(count) : '';
+    $('passive-count').classList.toggle('hidden', !(count > 0));
+    $('passive-report-btn').classList.toggle('hidden', !(count > 0));
   }
 
-  passiveReportBtn.addEventListener('click', () => {
+  $('passive-report-btn').addEventListener('click', () => {
     chrome.tabs.create({ url: chrome.runtime.getURL('report/report.html') });
   });
 
   chrome.runtime.sendMessage({ type: 'popup_get_passive_mode' })
-    .then(res => {
-      if (res) {
-        passiveToggle.checked = res.enabled;
-        updatePassiveCount(res.count);
-      }
-    })
+    .then(res => { if (res) { $('passive-toggle').checked = res.enabled; updatePassiveCount(res.count); } })
     .catch(() => {});
 
-  function renderSiteNotes(info) {
-    siteNotes.replaceChildren();
-    if (!info || !info.domain) return;
-    if (!info.keys) {
-      const none = document.createElement('span');
-      none.className = 'site-notes-none';
-      none.textContent = `No notes for ${info.domain}`;
-      siteNotes.appendChild(none);
-      return;
-    }
-    const strong = document.createElement('strong');
-    strong.textContent = info.domain;
-    const parts = [`${info.keys} record${info.keys === 1 ? '' : 's'}`];
-    if (info.facts) parts.push(`${info.facts} fact${info.facts === 1 ? '' : 's'}`);
-    if (info.log) parts.push(`${info.log} log`);
-    const rest = document.createElement('span');
-    rest.textContent = ` — ${parts.join(', ')}${info.newest ? ` · ${info.newest}` : ''}`;
-    siteNotes.append(strong, rest);
-  }
-
-  function refreshSiteNotes(url) {
-    let domain = '';
-    try { domain = new URL(url).hostname; } catch (_) { return renderSiteNotes(null); }
-    chrome.runtime.sendMessage({ type: 'popup_get_site_notes', domain })
-      .then(renderSiteNotes)
-      .catch(() => {});
-  }
+  $('passive-toggle').addEventListener('change', () => {
+    const on = $('passive-toggle').checked;
+    chrome.runtime.sendMessage({ type: 'popup_set_passive_mode', enabled: on }).catch(() => {});
+    if (!on) updatePassiveCount(0);
+  });
 
   // One switch. The choice is made at install; this only reverses it.
   function renderHints(state) {
-    if (state) hintsToggle.checked = !!state.enabled;
+    if (state) $('hints-toggle').checked = !!state.enabled;
   }
 
-  notesReportBtn.addEventListener('click', () => {
-    chrome.tabs.create({ url: chrome.runtime.getURL('report/notes.html') });
-  });
-
-  hintsToggle.addEventListener('change', () => {
+  $('hints-toggle').addEventListener('change', () => {
     chrome.runtime.sendMessage({
       type: 'popup_set_hints_mode',
-      mode: hintsToggle.checked ? 'on' : 'off',
+      mode: $('hints-toggle').checked ? 'on' : 'off',
     }).catch(() => {});
-  });
-
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.type === 'hints_state_changed') renderHints(msg);
   });
 
   chrome.runtime.sendMessage({ type: 'popup_get_hints_mode' }).then(renderHints).catch(() => {});
 
-  passiveToggle.addEventListener('change', () => {
-    chrome.runtime.sendMessage({ type: 'popup_set_passive_mode', enabled: passiveToggle.checked }).catch(() => {});
-    if (!passiveToggle.checked) updatePassiveCount(0);
-  });
-
-  connectBtn.addEventListener('click', doConnect);
-  disconnectBtn.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'disconnect' }).catch(() => {});
-  });
-  serverHostportInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') doConnect();
-  });
-
   // User Scripts state: shown only when not 'on'. Re-read on every popup open; there is
   // no change event for the toggle. A failed or empty response shows nothing.
-  const userscriptsNotice = document.getElementById('userscripts-notice');
-  const userscriptsText = document.getElementById('userscripts-text');
-  const userscriptsBtn = document.getElementById('userscripts-btn');
-  const userscriptsUrl = document.getElementById('userscripts-url');
-
   function renderUserScripts(res) {
-    if (!res || !res.state || res.state === 'on') {
-      userscriptsNotice.classList.add('hidden');
-      return;
-    }
+    const notice = $('userscripts-notice');
+    const text = $('userscripts-text');
+    const btn = $('userscripts-btn');
+    const url = $('userscripts-url');
+    if (!res || !res.state || res.state === 'on') { notice.classList.add('hidden'); return; }
     const major = res.chromeMajor;
     const settingsUrl = `chrome://extensions/?id=${res.extensionId}`;
-    userscriptsUrl.classList.add('hidden');
-    userscriptsUrl.textContent = '';
+    url.classList.add('hidden');
+    url.textContent = '';
     if (res.state === 'old') {
-      userscriptsText.textContent = 'Strict-CSP sites need Chrome 135 or later.';
-      userscriptsBtn.classList.add('hidden');
+      text.textContent = 'Strict-CSP sites need Chrome 135 or later.';
+      btn.classList.add('hidden');
     } else if (res.state === 'off') {
-      userscriptsText.textContent = (major != null && major < 138)
+      text.textContent = (major != null && major < 138)
         ? 'Strict-CSP sites need Developer mode.'
         : 'Strict-CSP sites need "Allow User Scripts".';
-      userscriptsBtn.classList.remove('hidden');
-      userscriptsBtn.onclick = () => {
+      btn.classList.remove('hidden');
+      btn.onclick = () => {
         chrome.tabs.create({ url: settingsUrl }).catch(() => {
-          userscriptsBtn.classList.add('hidden');
-          userscriptsUrl.textContent = settingsUrl;
-          userscriptsUrl.classList.remove('hidden');
+          btn.classList.add('hidden');
+          url.textContent = settingsUrl;
+          url.classList.remove('hidden');
         });
       };
     } else {
-      userscriptsNotice.classList.add('hidden');
+      notice.classList.add('hidden');
       return;
     }
-    userscriptsNotice.classList.remove('hidden');
+    notice.classList.remove('hidden');
   }
 
   chrome.runtime.sendMessage({ type: 'get_user_scripts_state' })
     .then(renderUserScripts)
     .catch(() => renderUserScripts(null));
 
+  // --- initial state and live updates ---
+
+  let lastSession = null;
+
   chrome.runtime.sendMessage({ type: 'get_state' })
     .then(response => {
-      if (response) {
-        updateStatus(response.connectionState, response.serverUrl, response.connectedAt);
-        updateSessionInfo(response.sessionInfo);
-        if (response.currentTab) {
-          currentTabId = response.currentTab.id;
-          updateTabStatus(response.currentTab);
-          refreshSiteNotes(response.currentTab.url);
-        }
+      if (!response) return;
+      connectionState = response.connectionState;
+      connectedAt = response.connectedAt;
+      lastSession = response.sessionInfo;
+      renderConnection();
+      renderSession(lastSession);
+      if (response.currentTab) {
+        currentTabId = response.currentTab.id;
+        tabSite = siteOfUrl(response.currentTab.url);
+        if (tabSite) chrome.runtime.sendMessage({ type: 'popup_site_info', domain: tabSite }).catch(() => {});
+        renderActivity(null);
+        renderTab(response.currentTab);
+        loadPageFixes(response.currentTab.url);
       }
     })
-    .catch(() => updateStatus('disconnected'));
-
-  reloadBtn.addEventListener('click', () => {
-    if (currentTabId) {
-      chrome.tabs.reload(currentTabId).then(() => window.close()).catch(() => {});
-    }
-  });
+    .catch(() => { connectionState = 'disconnected'; renderConnection(); });
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === 'state_changed') {
-      updateStatus(message.connectionState, null, message.connectedAt);
-      updateSessionInfo(message.sessionInfo);
+      connectionState = message.connectionState;
+      connectedAt = message.connectedAt;
+      lastSession = message.sessionInfo;
+      renderConnection();
+      renderSession(lastSession);
     }
     if (message.type === 'session_info_updated') {
-      updateSessionInfo(message.sessionInfo);
+      lastSession = message.sessionInfo;
+      renderSession(lastSession);
     }
-    if (message.type === 'passive_count_changed') {
-      updatePassiveCount(message.count);
-    }
+    if (message.type === 'passive_count_changed') updatePassiveCount(message.count);
+    if (message.type === 'hints_state_changed') renderHints(message);
+    if (message.type === 'activity') onActivity(message.event, message.activity);
   });
-}
 
-console.log('[Tethernet] Popup initialized');
+  renderConnection();
+}

@@ -4,6 +4,8 @@
  * handles all extension commands directly.
  */
 
+importScripts('observer.js', 'watcher.js', 'activity.js', 'pagefix.js');
+
 let SERVER_URL = null;
 let connectionState = 'disconnected';
 let connectedAt = null;
@@ -159,14 +161,13 @@ function updateIcon() {
 }
 
 function updateRecordingIndicator() {
+  // The badge is shared with the activity display, which decides what it shows.
+  self.TethernetActivity.refreshBadge();
   if (networkCapture.active) {
-    chrome.action.setBadgeText({ text: 'REC' }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ color: '#dc3545' }).catch(() => {});
     if (recordingIconCache) {
       chrome.action.setIcon({ imageData: recordingIconCache }).catch(() => {});
     }
   } else {
-    chrome.action.setBadgeText({ text: '' }).catch(() => {});
     setBaseIcon();
   }
 }
@@ -212,7 +213,7 @@ async function sendTabList() {
 }
 
 // --- Note hints ---
-// Site notes are only written when someone remembers to write them, and an
+// Site specs are only written when someone remembers to write them, and an
 // instruction to remember is not a mechanism. These detectors fire on facts the
 // extension can observe directly, queue a hint, and ride it out on the next
 // response that the MCP layer passes through untouched.
@@ -225,7 +226,7 @@ const HINT_MAX = 5;
 const INTERACTION_FAIL_TTL_MS = 120000;
 let pendingHints = [];
 
-// One switch, decided at install. Note reminders mean the extension is feeding
+// One switch, decided at install. Site spec reminders mean the extension is feeding
 // observations to an AI session, and that is a yes/no the user makes once —
 // not a prompt that interrupts them later.
 // Default on: the onboarding checkbox is checked by default, so an absent key has to
@@ -240,7 +241,7 @@ chrome.storage.local.get('tethernetHintsMode')
 function setHintsEnabled(on) {
   hintsEnabled = !!on;
   chrome.storage.local.set({ tethernetHintsMode: hintsEnabled ? 'on' : 'off' });
-  if (!hintsEnabled) { pendingHints = []; pendingNotes = null; }
+  if (!hintsEnabled) pendingHints = [];
   chrome.runtime.sendMessage({
     type: 'hints_state_changed',
     enabled: hintsEnabled,
@@ -252,55 +253,7 @@ const INTERACTION_ACTIONS = new Set([
   'select_option', 'set_checkbox', 'scroll_to_element', 'get_ref',
 ]);
 
-const NOTES_PAYLOAD_LIMIT = 8000;
-let pendingNotes = null;            // a domain's notes, delivered once per worker life
-
-// Domains already looked at this worker life, so the common case — a command against a
-// tab whose notes were handled long ago — costs nothing. storage.session stays the
-// authority for what was actually delivered.
-const checkedThisWorker = new Set();
-
 const recentFailures = new Map();   // `${tabId}|${selector}` -> { action, t }
-// Delivery is deduped in chrome.storage.session, not memory: MV3 kills this worker after
-// ~30s idle, and an in-memory Set meant the whole payload was re-sent after every idle gap.
-//
-// The scope that matters is the MCP session, not the browser. A second session
-// connecting to the same browser has never seen these notes, so the set is cleared when
-// the server reports a new session PID — not on ws_open, which also fires for reconnects
-// after a dropped socket or a worker restart, where the session still holds its notes.
-const NOTES_SENT_KEY = '__tethernet_notes_sent__';
-
-async function alreadyDelivered(domain) {
-  try {
-    const got = await chrome.storage.session.get(NOTES_SENT_KEY);
-    return (got[NOTES_SENT_KEY] || []).includes(domain);
-  } catch (_) { return false; }
-}
-
-const NOTES_PID_KEY = '__tethernet_notes_pid__';
-
-// The PID has to be persisted too: sessionInfo lives in memory, and the worker dies every
-// ~30s idle, so comparing against it would make every session look new after any pause.
-async function onSessionPid(pid) {
-  if (pid == null) return;
-  try {
-    const got = await chrome.storage.session.get(NOTES_PID_KEY);
-    if (got[NOTES_PID_KEY] === pid) return;
-    await chrome.storage.session.set({ [NOTES_PID_KEY]: pid });
-    await chrome.storage.session.remove(NOTES_SENT_KEY);
-  } catch (_) { /* worst case a session is sent its notes twice */ }
-}
-
-async function markDelivered(domain) {
-  try {
-    const got = await chrome.storage.session.get(NOTES_SENT_KEY);
-    const list = got[NOTES_SENT_KEY] || [];
-    if (list.includes(domain)) return;
-    list.push(domain);
-    await chrome.storage.session.set({ [NOTES_SENT_KEY]: list });
-  } catch (_) { /* session storage unavailable — worst case we send twice */ }
-}
-let lastSiteNoteWriteAt = 0;
 
 function queueHint(text) {
   if (!hintsEnabled) return;
@@ -336,44 +289,11 @@ function noteInteractionOutcome(action, params, result) {
   const how = prior.action === action
     ? `${action} failed on ${selector}, then succeeded on retry`
     : `${prior.action} failed on ${selector}, ${action} succeeded`;
-  queueHint(`${how} — that is a site workaround and nothing is recorded for it.`);
-}
-
-// Detector 2 — working on a domain with no notes at all.
-async function noteDomainCoverage(url) {
-  const domain = domainOf(url);
-  if (!domain) return;
-  if (await alreadyDelivered(domain)) return;
-  await markDelivered(domain);
-  try {
-    const all = await chrome.storage.local.get(null);
-    const prefix = 'site:' + domain;
-    const records = {};
-    for (const k of Object.keys(all)) {
-      if (k !== prefix && !k.startsWith(prefix + ':')) continue;
-      let v = all[k];
-      if (typeof v === 'string') { try { v = JSON.parse(v); } catch (_) {} }
-      records[k] = v;
-    }
-    const keys = Object.keys(records);
-    if (keys.length === 0) {
-      queueHint(`No site notes exist for ${domain}.`);
-      return;
-    }
-    // Knowing notes exist is worthless without their contents, and someone working a
-    // site tends to stay on it — so hand the whole record over once per domain rather
-    // than make the caller ask. Oversized records point at the tool instead.
-    const size = JSON.stringify(records).length;
-    pendingNotes = size > NOTES_PAYLOAD_LIMIT
-      ? { domain, keys, truncated: true,
-          note: `Notes for ${domain} are ${(size / 1024).toFixed(1)}KB, over the inline limit. `
-              + `Read them with browser_storage_get on the keys listed.` }
-      : { domain, keys, records };
-  } catch (_) { /* storage unavailable — say nothing rather than guess */ }
+  queueHint(`${how} — that is a site workaround. Save it with save_site_spec (type dom) if it holds.`);
 }
 
 // Detector 3 — a capture produced distinct endpoints and none of it was written down.
-function noteCaptureYield() {
+async function noteCaptureYield() {
   const entries = networkCapture.entries || [];
   if (entries.length === 0) return;
   const hosts = new Set();
@@ -387,11 +307,17 @@ function noteCaptureYield() {
     } catch (_) { /* skip */ }
   }
   if (endpoints.size < 5) return;
-  if (lastSiteNoteWriteAt > networkCapture.startedAt) return;
-  const domain = domainOf(entries[0].url) || 'this site';
+  // The site is the captured tab's, not whichever request happened to come first: that
+  // is often a third-party script or a partner host.
+  let domain = null;
+  try { domain = domainOf((await chrome.tabs.get(networkCapture.tabId)).url); } catch (_) { /* tab closed */ }
+  if (!domain) {
+    const doc = entries.find(e => e.type === 'Document' || e.type === 'main_frame');
+    domain = (doc && domainOf(doc.url)) || 'this site';
+  }
   queueHint(
-    `Capture yielded ${endpoints.size} distinct endpoints across ${hosts.size} host(s) ` +
-    `and nothing has been recorded for ${domain} since it started.`
+    `Capture yielded ${endpoints.size} distinct endpoints across ${hosts.size} host(s). ` +
+    `Save the first-party ones you verified with save_site_spec (type api) for ${domain}.`
   );
 }
 
@@ -401,37 +327,74 @@ function noteCaptureYield() {
 function attachHints(action, result) {
   if (!hintsEnabled) return result;
   if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
-  if (!pendingHints.length && !pendingNotes) return result;
-
-  const out = { ...result };
-  if (pendingHints.length) { out._tethernetHints = pendingHints; pendingHints = []; }
-  if (pendingNotes) { out._tethernetSiteNotes = pendingNotes; pendingNotes = null; }
-  return out;
+  if (!pendingHints.length) return result;
+  return { ...result, _tethernetHints: pendingHints.splice(0) };
 }
 
 // --- Command handlers ---
 
 async function handleServerCommand(action, params) {
-  // Any command naming a tab is a chance to notice its domain. Hooking only the
-  // navigate action meant notes arrived when the session drove the tab and never when
-  // the user was already on the site, which is the more common way work starts.
-  if (params && params.tabId != null) await noteTabDomain(params.tabId);
-  const result = await routeServerCommand(action, params);
-  return attachHints(action, result);
-}
-
-async function noteTabDomain(tabId) {
+  // The URL is read before the command runs, so a navigate is credited to the site it
+  // left rather than the one it lands on.
+  let tabUrl = null;
+  if (params && params.tabId != null) {
+    try { tabUrl = (await chrome.tabs.get(Number(params.tabId))).url; } catch (_) {}
+    if (tabUrl) await self.TethernetObserver.noteCommandDomain(tabUrl);
+  }
+  // For the activity display, a navigate is shown on the site it is going to.
+  const shownUrl = (action === 'navigate' || action === 'create_tab') && params && params.url ? params.url : tabUrl;
+  // The server tags its own bookkeeping calls (_internal) and calls made on behalf of
+  // another tool (_activityAs). Strip both so no handler ever sees them.
+  let internal = false, shownAs = null;
+  if (params && typeof params === 'object') {
+    internal = params._internal === true;
+    shownAs = typeof params._activityAs === 'string' ? params._activityAs : null;
+    delete params._internal;
+    delete params._activityAs;
+  }
+  const activityId = internal ? null : await self.TethernetActivity.begin(shownAs || action, shownUrl);
+  let result;
   try {
-    const tab = await chrome.tabs.get(Number(tabId));
-    const domain = domainOf(tab && tab.url);
-    if (!domain || checkedThisWorker.has(domain)) return;
-    checkedThisWorker.add(domain);
-    await noteDomainCoverage(tab.url);
-  } catch (_) { /* tab gone, or a URL we cannot parse */ }
+    result = await routeServerCommand(action, params);
+  } catch (err) {
+    self.TethernetActivity.end(activityId, err.message || String(err));
+    if (tabUrl) self.TethernetObserver.observeCommand(action, params, { error: err.message }, tabUrl);
+    throw err;
+  }
+  // Content-script handlers report failure as { error } rather than throwing.
+  const softError = result && typeof result === 'object' && !Array.isArray(result) && typeof result.error === 'string'
+    ? result.error : null;
+  self.TethernetActivity.end(activityId, softError);
+  if (tabUrl) self.TethernetObserver.observeCommand(action, params, result, tabUrl);
+  return attachHints(action, result);
 }
 
 async function routeServerCommand(action, params) {
   switch (action) {
+    case 'note_site_info':
+      return self.TethernetActivity.noteSiteInfo(params);
+
+    case 'sync_page_fixes':
+      return self.TethernetPageFix.sync(params);
+
+    case 'watch_element':
+      return self.TethernetWatcher.watchElement(params);
+
+    case 'get_watch_status':
+      return self.TethernetWatcher.getWatchStatus(params);
+
+    case 'cancel_watch':
+      return self.TethernetWatcher.cancelWatch(params);
+
+    case 'notify':
+      return self.TethernetWatcher.notify(params);
+
+    case 'get_site_observations':
+      return self.TethernetObserver.handleGetSiteObservations(params);
+
+    case 'clear_site_observations':
+      return self.TethernetObserver.handleClearSiteObservations(params);
+
     case 'list_tabs':
       return handleListTabs();
 
@@ -488,8 +451,12 @@ async function routeServerCommand(action, params) {
     case 'start_network_capture':
       return startCapture(params);
 
-    case 'stop_network_capture':
-      return stopCapture('manual');
+    case 'stop_network_capture': {
+      // The full capture can run to megabytes. Return the summary; get_capture,
+      // find_in_capture and get_capture({ entries }) fetch the detail.
+      const r = await stopCapture('manual');
+      return { stopped: r.stopped, summary: networkCapture.startedAt == null ? null : summarizeCapture() };
+    }
 
     case 'get_capture':
       return { capture: getCurrentCapture(params || {}) };
@@ -558,21 +525,34 @@ async function routeServerCommand(action, params) {
         { vendor: 'FreeWheel', pattern: 'freewheel.tv' },
         { vendor: 'SpotX', pattern: 'spotx.tv' },
       ];
+      const BEACON_SAMPLE_URLS = 3;
+      const BEACON_URL_MAX = 200;
       const netEvents = passiveLog.filter(e => !e.kind);
       const vendorMap = {};
       for (const e of netEvents) {
         for (const { vendor, pattern } of BEACON_VENDORS) {
           if (e.url && e.url.includes(pattern)) {
             const key = vendor;
-            if (!vendorMap[key]) vendorMap[key] = { vendor, count: 0, urls: [], lastTs: 0 };
-            vendorMap[key].count++;
-            vendorMap[key].lastTs = Math.max(vendorMap[key].lastTs, e.t || 0);
-            if (!vendorMap[key].urls.includes(e.url)) vendorMap[key].urls.push(e.url);
+            if (!vendorMap[key]) vendorMap[key] = { vendor, count: 0, hosts: [], uniqueUrls: 0, sampleUrls: [], lastTs: 0, _seen: new Set() };
+            const v = vendorMap[key];
+            v.count++;
+            v.lastTs = Math.max(v.lastTs, e.t || 0);
+            if (!v._seen.has(e.url)) {
+              v._seen.add(e.url);
+              v.uniqueUrls++;
+              // Tracker URLs run to tens of KB each; a short sample is enough to identify them.
+              if (v.sampleUrls.length < BEACON_SAMPLE_URLS) {
+                v.sampleUrls.push(e.url.length > BEACON_URL_MAX ? e.url.slice(0, BEACON_URL_MAX) + '...[truncated]' : e.url);
+              }
+            }
+            try { const h = new URL(e.url).host; if (!v.hosts.includes(h)) v.hosts.push(h); } catch (_) {}
             break;
           }
         }
       }
-      const beacons = Object.values(vendorMap).sort((a, b) => b.count - a.count);
+      const beacons = Object.values(vendorMap)
+        .map(({ _seen, ...v }) => v)
+        .sort((a, b) => b.count - a.count);
       return { total: netEvents.length, beaconsFound: beacons.length, beacons };
     }
 
@@ -598,12 +578,6 @@ async function routeServerCommand(action, params) {
 
     case 'storage_set':
       await chrome.storage.local.set({ [params.key]: params.value });
-      if (String(params.key).startsWith('site:')) {
-        lastSiteNoteWriteAt = Date.now();
-        // The writer already holds what it just wrote; no need to replay it.
-        const d = String(params.key).slice(5).split(':')[0];
-        if (d) await markDelivered(d);
-      }
       return { key: params.key, saved: true };
 
     case 'storage_list': {
@@ -644,12 +618,17 @@ async function routeServerCommand(action, params) {
 async function handleListTabs() {
   const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.map(tab => checkContentScript(tab.id)));
+  // Every window has an active tab, so "active" alone does not say which one the user is
+  // looking at. The last-focused normal window does, even while focus is in another app.
+  let focusedWindowId = null;
+  try { focusedWindowId = (await chrome.windows.getLastFocused({ windowTypes: ['normal'] })).id; } catch (_) {}
   return tabs.map(tab => ({
     id: tab.id,
     url: tab.url,
     title: tab.title,
     active: tab.active,
     windowId: tab.windowId,
+    focusedWindow: tab.windowId === focusedWindowId,
     status: tab.status,
     contentScriptReady: contentScriptTabs.has(tab.id)
   }));
@@ -675,11 +654,54 @@ async function handleFocusTab(params) {
   return { success: true };
 }
 
+const NAVIGATE_DEFAULT_TIMEOUT_MS = 30000;
+const NAVIGATE_MAX_TIMEOUT_MS = 50000; // stays under the server's 60s request timeout
+
+// Resolves once the tab's top frame has finished loading the new document (after any
+// redirects), so the next command reads the new page rather than the old one or a frame
+// that is about to be replaced. A same-document change (hash or history API) counts as
+// done. On timeout it still resolves, with loaded: false.
+function waitForTopFrameLoad(tabId, timeoutMs) {
+  return new Promise((resolve) => {
+    let timer = null;
+    const finish = (loaded, how) => {
+      clearTimeout(timer);
+      chrome.webNavigation.onCompleted.removeListener(onCompleted);
+      chrome.webNavigation.onErrorOccurred.removeListener(onError);
+      chrome.webNavigation.onReferenceFragmentUpdated.removeListener(onSameDoc);
+      chrome.webNavigation.onHistoryStateUpdated.removeListener(onSameDoc);
+      resolve({ loaded, how });
+    };
+    const mine = (d) => d.tabId === tabId && d.frameId === 0;
+    const onCompleted = (d) => { if (mine(d)) finish(true, 'load'); };
+    const onSameDoc = (d) => { if (mine(d)) finish(true, 'same_document'); };
+    const onError = (d) => {
+      // An aborted navigation is usually a redirect or a new navigation taking over;
+      // keep waiting for the one that completes.
+      if (mine(d) && d.error !== 'net::ERR_ABORTED') finish(false, d.error);
+    };
+    chrome.webNavigation.onCompleted.addListener(onCompleted);
+    chrome.webNavigation.onErrorOccurred.addListener(onError);
+    chrome.webNavigation.onReferenceFragmentUpdated.addListener(onSameDoc);
+    chrome.webNavigation.onHistoryStateUpdated.addListener(onSameDoc);
+    timer = setTimeout(() => finish(false, 'timeout'), timeoutMs);
+  });
+}
+
 async function handleNavigate(params) {
   const { tabId, url } = params;
+  const timeoutMs = Math.min(Math.max(Number(params.timeout) || NAVIGATE_DEFAULT_TIMEOUT_MS, 1000), NAVIGATE_MAX_TIMEOUT_MS);
+  // Listen before starting, so a fast load cannot complete unseen.
+  const waiting = waitForTopFrameLoad(tabId, timeoutMs);
   await chrome.tabs.update(tabId, { url });
-  noteDomainCoverage(url);
-  return { success: true };
+  const { loaded, how } = await waiting;
+  let finalUrl = url, title = '';
+  try { const t = await chrome.tabs.get(tabId); finalUrl = t.url || t.pendingUrl || url; title = t.title || ''; } catch (_) {}
+  const out = { success: true, loaded, url: finalUrl, title };
+  if (!loaded) out.note = how === 'timeout'
+    ? `Page still loading after ${timeoutMs}ms. Wait with wait_for_element or wait_for_text before reading it.`
+    : `Navigation failed: ${how}`;
+  return out;
 }
 
 async function handleReloadTab(params) {
@@ -1104,6 +1126,8 @@ const HEADER_VALUE_LIMIT = 1024;
 const MAX_ENTRIES_HARD_CAP = 500;
 const DEFAULT_MAX_ENTRIES = 100;
 
+self.TethernetActivity.setRecordingProbe(() => networkCapture.active);
+
 const networkCapture = {
   active: false,
   startedAt: null,
@@ -1500,7 +1524,7 @@ async function stopCapture(reason = 'manual') {
 
   chrome.runtime.sendMessage({ type: 'capture_keepalive_stop' }).catch(() => {});
 
-  noteCaptureYield();
+  await noteCaptureYield();
   updateRecordingIndicator();
   broadcastCaptureState();
 
@@ -1594,7 +1618,7 @@ function findInCapture(opts = {}) {
   const query = opts.query;
   if (!query || typeof query !== 'string') throw new Error('find_in_capture: query is required (string)');
 
-  const scope = opts.scope || 'response_body';
+  const scope = opts.scope || 'all';
   const useRegex = !!opts.regex;
   const maxResults = Math.max(1, Math.min(Number(opts.maxResults) || 20, 100));
   const snippetRadius = 100;
@@ -2257,9 +2281,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'session_info') {
     sessionInfo = message.data;
-    // A different PID is a different session, holding none of what the last one was
-    // sent. A reconnect from the same session keeps its delivery record.
-    if (sessionInfo) onSessionPid(sessionInfo.pid);
+    if (sessionInfo) self.TethernetActivity.onSession(sessionInfo.pid);
     console.log('[Tethernet] Session info received:', sessionInfo.projectName, 'PID:', sessionInfo.pid);
     chrome.runtime.sendMessage({ type: 'session_info_updated', sessionInfo }).catch(() => {});
     return false;
@@ -2286,52 +2308,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
     });
     return true; // every path answers asynchronously now
-  }
-
-  // Autorun: execute site-specific scripts in the page's main world
-  if (message.type === 'autorun_check') {
-    const tabId = sender.tab?.id;
-    if (!tabId) return false;
-    const domain = (message.hostname || '').replace(/^www\./, '');
-    if (!domain) return false;
-    chrome.storage.local.get('site:' + domain, async (result) => {
-      let data = result['site:' + domain];
-      if (typeof data === 'string') { try { data = JSON.parse(data); } catch(e) { return; } }
-      if (!data || !Array.isArray(data.autorun) || !data.autorun.length || !data.scripts) return;
-      const state = await userScriptsState();
-      for (const name of data.autorun) {
-        const code = data.scripts[name];
-        if (typeof code !== 'string') continue;
-        try {
-          if (state === 'on') {
-            // Function wrapper, not a block: matches new Function(c), where a top-level
-            // return is legal and declarations stay local. The try/catch surfaces a thrown
-            // error, which userScripts.execute otherwise reports as a null result.
-            const results = await chrome.userScripts.execute({
-              target: { tabId },
-              js: [{ code: 'try { (function(){\n' + code + '\n})(); } catch (e) { ({ __tethernet_error: (e && e.message) || String(e) }) }' }],
-              world: 'MAIN',
-            });
-            const r = results?.[0];
-            if (r?.error) throw new Error(r.error);
-            if (r?.result && typeof r.result === 'object' && '__tethernet_error' in r.result) {
-              throw new Error(r.result.__tethernet_error);
-            }
-          } else {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              world: 'MAIN',
-              func: (c) => { (new Function(c))(); },
-              args: [code],
-            });
-          }
-          console.log(`[Tethernet] Autorun: ran "${name}" in tab ${tabId}`);
-        } catch(e) {
-          console.warn(`[Tethernet] Autorun error "${name}":`, e.message);
-        }
-      }
-    });
-    return false;
   }
 
   // Messages from content scripts
@@ -2366,6 +2342,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         } : null
       });
     });
+    return true;
+  }
+
+  if (message.type === 'popup_get_page_fixes') {
+    self.TethernetPageFix.forUrl(message.url || '').then(sendResponse).catch(() => sendResponse(null));
+    return true;
+  }
+
+  if (message.type === 'popup_set_page_fixes_enabled') {
+    self.TethernetPageFix.setSiteEnabled(String(message.domain || ''), !!message.enabled)
+      .then(sendResponse).catch((e) => sendResponse({ error: e.message }));
+    return true;
+  }
+
+  // The popup opened on a site: ask the server for fresh spec and script counts. The
+  // answer arrives as note_site_info and reaches the popup as an activity 'site' event.
+  if (message.type === 'popup_site_info') {
+    const domain = String(message.domain || '').replace(/^www\./, '');
+    if (domain && connectionState === 'connected') sendToServer({ type: 'site_info_request', domain });
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  // A spec or script count clicked in the popup: the server builds the overview page
+  // and opens it at that site's section.
+  if (message.type === 'popup_open_overview') {
+    const domain = String(message.domain || '').replace(/^www\./, '');
+    const section = message.section === 'scripts' ? 'scripts' : 'specs';
+    if (domain && connectionState === 'connected') sendToServer({ type: 'open_overview', domain, section });
+    sendResponse({ ok: connectionState === 'connected' });
+    return false;
+  }
+
+  if (message.type === 'get_activity') {
+    self.TethernetActivity.get().then(sendResponse).catch(() => sendResponse(null));
     return true;
   }
 
@@ -2406,34 +2417,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     setPassiveMode(!!message.enabled);
     sendResponse({ ok: true, enabled: passiveMode });
     return false;
-  }
-
-  // How much is actually recorded for a domain. Counts facts and log entries where
-  // the value follows the {facts,log} shape, and falls back to top-level key count
-  // for records written in another shape.
-  if (message.type === 'popup_get_site_notes') {
-    const domain = (message.domain || '').replace(/^www\./, '');
-    if (!domain) { sendResponse({ domain: null, keys: 0, facts: 0, log: 0 }); return false; }
-    chrome.storage.local.get(null).then((all) => {
-      const prefix = 'site:' + domain;
-      let keys = 0, facts = 0, log = 0, newest = null;
-      for (const k of Object.keys(all)) {
-        if (k !== prefix && !k.startsWith(prefix + ':')) continue;
-        keys++;
-        let v = all[k];
-        if (typeof v === 'string') { try { v = JSON.parse(v); } catch (_) { continue; } }
-        if (!v || typeof v !== 'object') continue;
-        if (v.facts && typeof v.facts === 'object') facts += Object.keys(v.facts).length;
-        else facts += Object.keys(v).filter(x => x !== 'log').length;
-        if (Array.isArray(v.log)) {
-          log += v.log.length;
-          for (const e of v.log) if (e && e.t && (!newest || e.t > newest)) newest = e.t;
-        }
-        if (v.savedAt && (!newest || v.savedAt > newest)) newest = v.savedAt;
-      }
-      sendResponse({ domain, keys, facts, log, newest });
-    });
-    return true;
   }
 
   if (message.type === 'popup_get_hints_mode') {
@@ -2565,3 +2548,9 @@ chrome.runtime.onInstalled.addListener((details) => {
 
 
 console.log('[Tethernet] Service worker initialized');
+
+// Chrome keeps registered user scripts across restarts, but re-applying the stored list
+// on install, update and browser start costs little and repairs any registration that
+// was dropped (for example after the user toggled "Allow User Scripts" off and on).
+chrome.runtime.onInstalled.addListener(() => { self.TethernetPageFix.apply().catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { self.TethernetPageFix.apply().catch(() => {}); });
