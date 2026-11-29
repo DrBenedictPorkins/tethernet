@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tethernet Popup Mockup</title>
+<style>
+:root {
+  --bg: #1a1a2e; --panel: #16213e; --line: #2a2a3e; --line2: #3a3a4e;
+  --fg: #eee; --muted: #8a8fa3; --dim: #5b6074;
+  --orange: #ff6b35; --teal: #00e5d0; --green: #28a745; --amber: #ffc107; --red: #dc3545;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #0f0f1a; color: var(--fg); font: 13px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 24px 16px 48px; }
+.stage { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; align-items: flex-start; }
+.side { max-width: 360px; color: var(--muted); }
+.side h2 { color: var(--fg); font-size: 15px; margin-bottom: 8px; }
+.side p { margin-bottom: 10px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 18px; }
+.controls button { background: var(--panel); color: var(--fg); border: 1px solid var(--line2); border-radius: 5px; padding: 5px 10px; font: inherit; cursor: pointer; }
+.controls button[aria-pressed="true"] { border-color: var(--orange); color: var(--orange); }
+.controls button:focus-visible { outline: 2px solid var(--teal); }
+
+/* toolbar strip */
+.toolbar { display: flex; gap: 18px; margin-top: 6px; flex-wrap: wrap; }
+.tb { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; }
+.tb-icon { position: relative; width: 32px; height: 32px; border-radius: 6px; background: #2b2b33; display: grid; place-items: center; }
+.tb-badge { position: absolute; right: -6px; bottom: -4px; min-width: 16px; height: 14px; padding: 0 3px; border-radius: 7px; font: 700 9px/14px var(--mono); color: #fff; text-align: center; }
+.tb-badge.busy { background: var(--orange); animation: pulse 1s ease-in-out infinite; }
+.tb-badge.err { background: var(--red); }
+.tb-badge.rec { background: var(--red); }
+
+/* popup */
+.popup { width: 350px; max-height: 600px; background: var(--bg); border-radius: 8px; box-shadow: 0 10px 40px #0008; overflow: hidden; display: flex; flex-direction: column; }
+.hdr { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.hdr h1 { font-size: 16px; color: var(--orange); font-weight: 600; }
+.conn { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--green); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+.conn.off { color: var(--muted); } .conn.off .dot { background: var(--dim); }
+.iconbtn { width: 24px; height: 24px; border-radius: 5px; border: 1px solid var(--line2); background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+.iconbtn:hover { color: var(--red); border-color: var(--red); }
+.who { padding: 6px 12px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.who b { color: var(--fg); font-weight: 600; }
+.who .mono { font-family: var(--mono); font-size: 11px; color: var(--dim); }
+
+/* pipeline */
+.pipe { padding: 12px 12px 10px; border-bottom: 1px solid var(--line); }
+.lane { display: grid; grid-template-columns: auto 1fr auto 1fr auto; align-items: center; gap: 6px; }
+.node { font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 5px; border: 1px solid var(--line2); color: var(--muted); background: var(--panel); transition: all .2s; }
+.wire { position: relative; height: 2px; background: var(--line2); border-radius: 1px; overflow: hidden; }
+.wire i { position: absolute; top: 0; height: 2px; width: 30%; border-radius: 1px; background: var(--orange); opacity: 0; }
+.ret { position: relative; height: 2px; margin: 8px 0 0; background: var(--line2); overflow: hidden; }
+.ret i { position: absolute; top: 0; height: 2px; width: 20%; background: var(--teal); opacity: 0; right: 0; }
+.status { margin-top: 10px; display: flex; align-items: baseline; gap: 8px; min-height: 36px; }
+.status .st { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); white-space: nowrap; }
+.status .what { font-family: var(--mono); font-size: 12px; color: var(--fg); }
+.status .where { font-size: 11px; color: var(--muted); }
+.status .t { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+[data-state="receiving"] .n-claude, [data-state="receiving"] .n-tn { border-color: var(--orange); color: var(--orange); }
+[data-state="receiving"] .w1 i { opacity: 1; animation: flow .7s linear infinite; }
+[data-state="receiving"] .st { color: var(--orange); }
+[data-state="executing"] .n-tn, [data-state="executing"] .n-page { border-color: var(--orange); color: var(--orange); }
+[data-state="executing"] .n-page { animation: pulse 1s ease-in-out infinite; }
+[data-state="executing"] .w2 i { opacity: 1; animation: flow .7s linear infinite; }
+[data-state="executing"] .st { color: var(--orange); }
+[data-state="returning"] .n-claude { border-color: var(--teal); color: var(--teal); }
+[data-state="returning"] .ret i { opacity: 1; animation: back .6s linear infinite; }
+[data-state="returning"] .st { color: var(--teal); }
+[data-state="error"] .n-page, [data-state="error"] .n-tn { border-color: var(--red); color: var(--red); }
+[data-state="error"] .st { color: var(--red); }
+[data-state="idle"] .st { color: var(--green); }
+@keyframes flow { from { left: -30%; } to { left: 100%; } }
+@keyframes back { from { right: -20%; } to { right: 100%; } }
+@keyframes pulse { 50% { opacity: .45; } }
+
+/* sections */
+.sec { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin-bottom: 6px; }
+.site { display: flex; align-items: center; gap: 8px; }
+.fav { width: 16px; height: 16px; border-radius: 3px; background: #000; color: #fff; font: 700 10px/16px Georgia, serif; text-align: center; }
+.site b { font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
+.site .chips { margin-left: auto; display: flex; gap: 4px; }
+.chip { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; border: 1px solid var(--line2); color: var(--muted); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.stat { background: var(--panel); border-radius: 5px; padding: 6px 8px; }
+.stat .n { font: 600 15px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+.stat .k { font-size: 10.5px; color: var(--muted); }
+.stat.bad .n { color: var(--red); }
+.log { list-style: none; font-family: var(--mono); font-size: 11.5px; }
+.log li { display: grid; grid-template-columns: 12px 1fr auto auto; gap: 8px; padding: 2px 0; color: var(--fg); }
+.log .ok { color: var(--green); } .log .no { color: var(--red); }
+.log .d { color: var(--muted); } .log .ms { color: var(--dim); text-align: right; min-width: 44px; font-variant-numeric: tabular-nums; }
+.log li.new { animation: flash .8s ease-out; }
+@keyframes flash { from { background: #ff6b3533; } to { background: transparent; } }
+.row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
+.row .grow { flex: 1; }
+.row .cnt { font-family: var(--mono); font-size: 11px; color: var(--orange); }
+.link { color: var(--teal); font-size: 12px; text-decoration: none; background: none; border: 0; cursor: pointer; font: inherit; }
+.tog { width: 30px; height: 16px; border-radius: 8px; background: var(--orange); position: relative; flex: none; }
+.tog::after { content: ''; position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+.tog.offt { background: var(--line2); } .tog.offt::after { right: auto; left: 2px; }
+.warn { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: #ffc10714; border: 1px solid #ffc10755; color: var(--amber); font-size: 12px; }
+.warn button { margin-left: auto; background: var(--orange); color: #fff; border: 0; border-radius: 4px; padding: 3px 8px; font: 600 11.5px inherit; cursor: pointer; }
+.foot { padding: 8px 12px; display: flex; justify-content: space-between; font-size: 11.5px; color: var(--dim); }
+.foot .link { font-size: 11.5px; color: var(--dim); }
+.foot .link:hover { color: var(--red); }
+.annot { font-size: 11px; color: var(--dim); text-align: center; margin-top: 8px; }
+@media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div>
+    <div class="popup" id="popup" data-state="executing">
+      <div class="hdr">
+        <svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="#ff6b35" stroke-width="2"/><path d="M16 8 L16 24 M10 16 L22 16" stroke="#ff6b35" stroke-width="2" stroke-linecap="round"/></svg>
+        <h1>Tethernet</h1>
+        <span class="conn" id="conn"><span class="dot"></span><span id="conn-t">Connected · 22m</span></span>
+        <button class="iconbtn" title="Disconnect" aria-label="Disconnect">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2v10"/><path d="M5.6 6.6a9 9 0 1 0 12.8 0"/></svg>
+        </button>
+      </div>
+      <div class="who">Talking to <b>Claude Code</b> · tethernet <span class="mono">· :64226 · pid 32359</span></div>
+
+      <div class="pipe">
+        <div class="lane">
+          <span class="node n-claude">Claude</span>
+          <span class="wire w1"><i></i></span>
+          <span class="node n-tn">Tethernet</span>
+          <span class="wire w2"><i></i></span>
+          <span class="node n-page">Page</span>
+        </div>
+        <div class="ret"><i></i></div>
+        <div class="status">
+          <span class="st" id="st">Executing</span>
+          <span><span class="what" id="what">execute_script</span><br><span class="where" id="where">on cooking.nytimes.com · MAIN world</span></span>
+          <span class="t" id="t">1.2s</span>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="label">Working on</div>
+        <div class="site">
+          <span class="fav">T</span>
+          <b>cooking.nytimes.com</b>
+          <span class="chips"><span class="chip">2 specs</span><span class="chip">0 scripts</span></span>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="label">This session</div>
+        <div class="stats">
+          <div class="stat"><div class="n" id="n-cmds">142</div><div class="k">commands</div></div>
+          <div class="stat bad"><div class="n">3</div><div class="k">errors</div></div>
+          <div class="stat"><div class="n">180<small style="font-size:10px">ms</small></div><div class="k">avg time</div></div>
+        </div>
+        <ul class="log" id="log">
+          <li><span class="ok">✓</span><span>get_page_text</span><span class="d">nytimes</span><span class="ms">40ms</span></li>
+          <li><span class="ok">✓</span><span>navigate</span><span class="d">nytimes</span><span class="ms">0.9s</span></li>
+          <li><span class="no">✗</span><span>click_element</span><span class="d">github</span><span class="ms">timeout</span></li>
+          <li><span class="ok">✓</span><span>find_beacons</span><span class="d">—</span><span class="ms">12ms</span></li>
+        </ul>
+      </div>
+
+      <div class="sec">
+        <div class="row"><span class="grow">Passive capture</span><span class="cnt">500</span><button class="link">Report</button><span class="tog"></span></div>
+        <div class="row"><span class="grow">Site spec reminders</span><span class="tog"></span></div>
+        <div class="warn" id="warn">This tab needs a reload<button>Reload</button></div>
+      </div>
+
+      <div class="foot"><span>v1.4.0</span><button class="link">Revoke consent</button></div>
+    </div>
+    <p class="annot">Actual size: 350 px wide, Chrome caps popups at 600 px tall.</p>
+  </div>
+
+  <div class="side">
+    <h2>Popup redesign mockup</h2>
+    <p>Static mockup with sample data. Pick a state, or let it cycle through one command.</p>
+    <div class="controls" role="group" aria-label="Pipeline state">
+      <button data-s="auto" aria-pressed="true">Auto cycle</button>
+      <button data-s="idle">Idle</button>
+      <button data-s="receiving">Receiving</button>
+      <button data-s="executing">Executing</button>
+      <button data-s="returning">Returning</button>
+      <button data-s="error">Error</button>
+      <button data-s="disconnected">Disconnected</button>
+    </div>
+    <h2>Toolbar icon (no popup open)</h2>
+    <div class="toolbar">
+      <div class="tb"><div class="tb-icon"><img src="../../icons/icon-connected-32.png" width="20" height="20" alt=""></div>Idle</div>
+      <div class="tb"><div class="tb-icon"><img src="../../icons/icon-connected-32.png" width="20" height="20" alt=""><span class="tb-badge busy">•••</span></div>Busy</div>
+      <div class="tb"><div class="tb-icon"><img src="../../icons/icon-connected-32.png" width="20" height="20" alt=""><span class="tb-badge err">!</span></div>Last call failed</div>
+      <div class="tb"><div class="tb-icon"><img src="../../icons/icon-connected-32.png" width="20" height="20" alt=""><span class="tb-badge rec">REC</span></div>Capturing (today)</div>
+      <div class="tb"><div class="tb-icon"><img src="../../icons/icon-32.png" width="20" height="20" alt=""></div>Disconnected</div>
+    </div>
+    <p style="margin-top:14px">The reload warning shows only when the current tab lacks the content script. "Working on" is the last site Claude sent a command to, not necessarily the tab in front of you.</p>
+  </div>
+</div>
+
+<script>
+const popup = document.getElementById('popup');
+const S = {
+  idle:      { st: 'Idle',      what: 'last: get_page_text', where: 'finished 4s ago · ok', t: '' },
+  receiving: { st: 'Received',  what: 'execute_script',      where: 'from Claude Code',      t: '' },
+  executing: { st: 'Executing', what: 'execute_script',      where: 'on cooking.nytimes.com · MAIN world', t: '1.2s' },
+  returning: { st: 'Returning', what: 'execute_script',      where: 'result 4.1 KB to Claude', t: '1.3s' },
+  error:     { st: 'Failed',    what: 'click_element',       where: 'selector not found on github.com', t: '0.4s' },
+};
+let auto = true, timer = null, step = 0;
+function set(s) {
+  const conn = document.getElementById('conn');
+  if (s === 'disconnected') {
+    popup.dataset.state = 'idle';
+    conn.classList.add('off'); document.getElementById('conn-t').textContent = 'Disconnected';
+    Object.assign(byId(), { st: 'Not connected', what: 'Waiting for Claude Code', where: 'enter localhost:PORT to connect', t: '' });
+    return;
+  }
+  conn.classList.remove('off'); document.getElementById('conn-t').textContent = 'Connected · 22m';
+  popup.dataset.state = s;
+  Object.assign(byId(), S[s]);
+}
+function byId() {
+  return new Proxy({}, { set(_, k, v) { document.getElementById(k).textContent = v; return true; } });
+}
+function cycle() {
+  const seq = ['receiving', 'executing', 'executing', 'returning', 'idle', 'idle'];
+  set(seq[step % seq.length]);
+  if (seq[step % seq.length] === 'returning') {
+    const n = document.getElementById('n-cmds'); n.textContent = +n.textContent + 1;
+    const li = document.createElement('li'); li.className = 'new';
+    li.innerHTML = '<span class="ok">✓</span><span>execute_script</span><span class="d">nytimes</span><span class="ms">1.3s</span>';
+    const log = document.getElementById('log'); log.prepend(li); if (log.children.length > 4) log.lastElementChild.remove();
+  }
+  step++;
+}
+function startAuto() { clearInterval(timer); timer = setInterval(cycle, 900); cycle(); }
+document.querySelectorAll('.controls button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.controls button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+  b.setAttribute('aria-pressed', 'true');
+  if (b.dataset.s === 'auto') { auto = true; startAuto(); }
+  else { auto = false; clearInterval(timer); set(b.dataset.s); }
+}));
+startAuto();
+</script>
+</body>
+</html>

@@ -4,12 +4,18 @@
  * handles all extension commands directly.
  */
 
-importScripts('observer.js', 'watcher.js', 'activity.js', 'pagefix.js');
+importScripts('observer.js', 'watcher.js', 'activity.js', 'autoscript.js', 'pairing-lib.js');
 
 let SERVER_URL = null;
 let connectionState = 'disconnected';
 let connectedAt = null;
 let sessionInfo = null;
+// Pairing (docs/plans/pairing.qmd). pairing is the stored { serverKey, projectName, token };
+// pendingPair is a Pair click in flight, { port, serverKey, code, projectName }.
+let pairing = null;
+let pendingPair = null;
+let lastProjectName = null;     // project of the last session, named when the connection is lost
+let lastConnectError = null;    // { code, reason } from the last refused or stopped connection
 let consentGranted = false;
 
 // MV3 terminates this worker after ~30s idle and revives it on the next message.
@@ -58,8 +64,42 @@ async function ensureOffscreenDocument() {
 
 // --- Connection management ---
 
+let instanceIdPromise = null;
+
+// This Chrome's id in pairing hellos: 8 hex, created once and kept.
+function getInstanceId() {
+  if (!instanceIdPromise) {
+    instanceIdPromise = chrome.storage.local.get('tethernetInstanceId').then(async ({ tethernetInstanceId }) => {
+      if (tethernetInstanceId) return tethernetInstanceId;
+      const id = self.TethernetPairing.newInstanceId();
+      await chrome.storage.local.set({ tethernetInstanceId: id });
+      return id;
+    });
+  }
+  return instanceIdPromise;
+}
+
+// A connection the server ended for good (4001, 4003, 4004) or a failed Pair click stays
+// stopped until the person acts. Kept in session storage because MV3 restarts this worker
+// after ~30s idle, and the startup restore would otherwise reconnect and take the session
+// back from the Chrome that took it over.
+function setStopped(stopped) {
+  if (stopped) chrome.storage.session.set({ tethernetStopped: true, tethernetLastConnectError: lastConnectError }).catch(() => {});
+  else chrome.storage.session.remove(['tethernetStopped', 'tethernetLastConnectError']).catch(() => {});
+}
+
 async function connect() {
-  if (!SERVER_URL) return;
+  let target;
+  if (pendingPair) {
+    const { port, serverKey, code } = pendingPair;
+    target = { mode: 'pair', port, serverKey, code, instanceId: await getInstanceId() };
+  } else if (pairing) {
+    target = { mode: 'paired', serverKey: pairing.serverKey, token: pairing.token, instanceId: await getInstanceId() };
+  } else if (SERVER_URL) {
+    target = { url: SERVER_URL };
+  } else {
+    return;
+  }
 
   connectionState = 'connecting';
   updateIcon();
@@ -70,7 +110,33 @@ async function connect() {
   // Offscreen documents cannot call chrome.userScripts, so the state rides along
   // for the hello handshake.
   const userScripts = await userScriptsState();
-  chrome.runtime.sendMessage({ type: 'ws_connect', serverUrl: SERVER_URL, userScripts }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'ws_connect', target, userScripts }).catch(() => {});
+}
+
+// What the popup and side panel see. The token never leaves the worker.
+function connectionSnapshot() {
+  return {
+    connectionState,
+    connectedAt,
+    sessionInfo,
+    lostName: (pairing && pairing.projectName) || lastProjectName,
+    lastConnectError,
+    pairing: pairing ? { serverKey: pairing.serverKey, projectName: pairing.projectName } : null,
+    pairingWith: pendingPair ? { serverKey: pendingPair.serverKey, projectName: pendingPair.projectName || null } : null,
+  };
+}
+
+async function forgetPairing() {
+  pairing = null;
+  await chrome.storage.local.remove('tethernetPairing');
+}
+
+function stopConnection() {
+  chrome.runtime.sendMessage({ type: 'ws_disconnect' }).catch(() => {});
+  connectionState = 'disconnected';
+  connectedAt = null;
+  sessionInfo = null;
+  failPanelRequests();
 }
 
 function sendToServer(data) {
@@ -189,12 +255,7 @@ function updateIcon() {
     setBaseIcon();
   }
 
-  chrome.runtime.sendMessage({
-    type: 'state_changed',
-    connectionState,
-    connectedAt,
-    sessionInfo
-  }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'state_changed', ...connectionSnapshot() }).catch(() => {});
 }
 
 function updateRecordingIndicator() {
@@ -389,7 +450,7 @@ async function handleServerCommand(action, params) {
     delete params._internal;
     delete params._activityAs;
   }
-  const activityId = internal ? null : await self.TethernetActivity.begin(shownAs || action, shownUrl, params && params.tabId);
+  const activityId = internal ? null : await self.TethernetActivity.begin(shownAs || action, shownUrl, params && params.tabId, params);
   let result;
   try {
     result = await routeServerCommand(action, params);
@@ -402,7 +463,7 @@ async function handleServerCommand(action, params) {
   const softError = result && typeof result === 'object' && !Array.isArray(result) && typeof result.error === 'string'
     ? result.error : null;
   const createdTab = action === 'create_tab' && result && typeof result === 'object' ? result.tabId : null;
-  self.TethernetActivity.end(activityId, softError, { tabId: createdTab });
+  self.TethernetActivity.end(activityId, softError, { tabId: createdTab, result });
   if (tabUrl) self.TethernetObserver.observeCommand(action, params, result, tabUrl);
   return attachHints(action, result);
 }
@@ -412,8 +473,8 @@ async function routeServerCommand(action, params) {
     case 'note_site_info':
       return self.TethernetActivity.noteSiteInfo(params);
 
-    case 'sync_page_fixes':
-      return self.TethernetPageFix.sync(params);
+    case 'sync_auto_scripts':
+      return self.TethernetAutoScript.sync(params);
 
     case 'panel_response':
       return settlePanelRequest(params);
@@ -2307,6 +2368,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'ws_open') {
     connectionState = 'connected';
     connectedAt = Date.now();
+    lastConnectError = null;
     updateIcon();
     sendTabList();
     return false;
@@ -2317,12 +2379,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     failPanelRequests();
     connectedAt = null;
     sessionInfo = null;
+    if ((message.code >= 4000 && message.code <= 4999) || message.final) {
+      lastConnectError = { code: message.code ?? null, reason: message.reason || 'Connection refused', lost: !!message.lost };
+    }
+    if (message.final) {
+      pendingPair = null;
+      setStopped(true);
+      if (message.forget) forgetPairing().catch(() => {});
+    }
+    updateIcon();
+    return false;
+  }
+
+  if (message.type === 'ws_paired') {
+    pairing = { serverKey: message.serverKey, projectName: message.projectName || '', token: message.token };
+    pendingPair = null;
+    SERVER_URL = null;
+    chrome.storage.local.set({ tethernetPairing: pairing }).catch(() => {});
+    chrome.storage.local.remove('tethernetServerUrl').catch(() => {});
     updateIcon();
     return false;
   }
 
   if (message.type === 'session_info') {
     sessionInfo = message.data;
+    if (sessionInfo && sessionInfo.projectName) lastProjectName = sessionInfo.projectName;
     if (sessionInfo) self.TethernetActivity.onSession(sessionInfo.pid);
     console.log('[Tethernet] Session info received:', sessionInfo.projectName, 'PID:', sessionInfo.pid);
     chrome.runtime.sendMessage({ type: 'session_info_updated', sessionInfo }).catch(() => {});
@@ -2372,10 +2453,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         contentScriptReady = await checkContentScript(currentTab.id);
       }
       sendResponse({
-        connectionState,
-        connectedAt,
+        ...connectionSnapshot(),
         serverUrl: SERVER_URL,
-        sessionInfo,
         currentTab: currentTab ? {
           id: currentTab.id,
           url: currentTab.url,
@@ -2387,13 +2466,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'popup_get_page_fixes') {
-    self.TethernetPageFix.forUrl(message.url || '').then(sendResponse).catch(() => sendResponse(null));
+  if (message.type === 'popup_get_auto_scripts') {
+    self.TethernetAutoScript.forUrl(message.url || '').then(sendResponse).catch(() => sendResponse(null));
     return true;
   }
 
-  if (message.type === 'popup_set_page_fixes_enabled') {
-    self.TethernetPageFix.setSiteEnabled(String(message.domain || ''), !!message.enabled)
+  if (message.type === 'popup_set_auto_scripts_enabled') {
+    self.TethernetAutoScript.setSiteEnabled(String(message.domain || ''), !!message.enabled)
       .then(sendResponse).catch((e) => sendResponse({ error: e.message }));
     return true;
   }
@@ -2412,13 +2491,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'popup_open_overview') {
     const domain = String(message.domain || '').replace(/^www\./, '');
     const section = message.section === 'scripts' ? 'scripts' : 'specs';
-    if (domain && connectionState === 'connected') sendToServer({ type: 'open_overview', domain, section });
+    // No domain (the side panel on a non-web tab) opens the page at the top.
+    if (connectionState === 'connected') sendToServer({ type: 'open_overview', domain, section });
     sendResponse({ ok: connectionState === 'connected' });
     return false;
   }
 
   if (message.type === 'panel_request') {
     startPanelRequest(String(message.op || ''), message.params || {}, sendResponse);
+    return true;
+  }
+
+  if (message.type === 'get_activity_log') {
+    self.TethernetActivity.getLog().then(sendResponse).catch(() => sendResponse(null));
     return true;
   }
 
@@ -2441,23 +2526,74 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'reconnect') {
     SERVER_URL = message.serverUrl;
+    pendingPair = null;
+    lastConnectError = null;
+    setStopped(false);
     chrome.storage.local.set({ tethernetServerUrl: SERVER_URL });
     chrome.runtime.sendMessage({ type: 'ws_disconnect' }).catch(() => {});
-    connect();
+    forgetPairing().catch(() => {}).then(() => connect());
     sendResponse({ ok: true });
     return false;
   }
 
   if (message.type === 'disconnect') {
-    chrome.runtime.sendMessage({ type: 'ws_disconnect' }).catch(() => {});
+    stopConnection();
     SERVER_URL = null;
-    connectionState = 'disconnected';
-    connectedAt = null;
-    sessionInfo = null;
-    updateIcon();
+    pendingPair = null;
+    lastConnectError = null;
+    setStopped(false);
     chrome.storage.local.remove('tethernetServerUrl');
+    forgetPairing().catch(() => {});
+    updateIcon();
     sendResponse({ ok: true });
     return false;
+  }
+
+  // Popup: the Tethernet servers listening on the pairing port range.
+  if (message.type === 'scan_servers') {
+    self.TethernetPairing.scan(fetch.bind(self))
+      .then(servers => sendResponse({ servers, pairedServerKey: pairing ? pairing.serverKey : null }))
+      .catch(e => sendResponse({ servers: [], pairedServerKey: pairing ? pairing.serverKey : null, error: e.message }));
+    return true;
+  }
+
+  // Popup: Pair (or Reconnect) clicked on a discovered server.
+  if (message.type === 'pair') {
+    const port = Number(message.port);
+    if (!Number.isInteger(port) || !message.serverKey || message.code == null) {
+      sendResponse({ ok: false, error: 'bad_request' });
+      return false;
+    }
+    pendingPair = { port, serverKey: String(message.serverKey), code: String(message.code), projectName: message.projectName || null };
+    SERVER_URL = null;
+    lastConnectError = null;
+    setStopped(false);
+    chrome.storage.local.remove('tethernetServerUrl');
+    connect();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  // Popup: Reconnect on the paired session. One attempt; no automatic retries.
+  if (message.type === 'reconnect_pairing') {
+    if (!pairing) { sendResponse({ ok: false, error: 'not_paired' }); return false; }
+    pendingPair = null;
+    SERVER_URL = null;
+    lastConnectError = null;
+    setStopped(false);
+    connect();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'forget_pairing') {
+    // A manual-port connection does not depend on the pairing and stays up.
+    if (!SERVER_URL) stopConnection();
+    pendingPair = null;
+    lastConnectError = null;
+    setStopped(false);
+    forgetPairing().catch(() => {}).then(() => { updateIcon(); sendResponse({ ok: true }); });
+    return true;
   }
 
   if (message.type === 'popup_set_passive_mode') {
@@ -2568,16 +2704,27 @@ consentReady.then(() => {
   console.log(`[Tethernet] Consent: ${consentGranted ? 'granted' : 'not granted'}`);
 });
 
-chrome.storage.local.get(['tethernetPassiveMode', 'tethernetServerUrl']).then(({ tethernetPassiveMode, tethernetServerUrl }) => {
+Promise.all([
+  chrome.storage.local.get(['tethernetPassiveMode', 'tethernetServerUrl', 'tethernetPairing']),
+  chrome.storage.session.get(['tethernetStopped', 'tethernetLastConnectError']).catch(() => ({})),
+]).then(([{ tethernetPassiveMode, tethernetServerUrl, tethernetPairing }, { tethernetStopped, tethernetLastConnectError }]) => {
   if (tethernetPassiveMode) {
     setPassiveMode(true);
     console.log('[Tethernet] Passive mode restored from storage');
   }
-  if (tethernetServerUrl) {
+  // A pairing wins over a manual port; pairing removes the stored port anyway.
+  if (tethernetPairing && tethernetPairing.serverKey && tethernetPairing.token) {
+    pairing = tethernetPairing;
+  } else if (tethernetServerUrl) {
     SERVER_URL = tethernetServerUrl;
-    console.log('[Tethernet] Reconnecting to', SERVER_URL);
-    connect();
   }
+  // Nothing connects on its own. A restarted worker (MV3 stops it after ~30s idle) asks the
+  // offscreen document, which may still hold a live connection, to announce it again.
+  if (tethernetStopped) lastConnectError = tethernetLastConnectError || null;
+  updateIcon();
+  chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })
+    .then((contexts) => { if (contexts.length) chrome.runtime.sendMessage({ type: 'ws_announce' }).catch(() => {}); })
+    .catch(() => {});
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -2599,5 +2746,5 @@ console.log('[Tethernet] Service worker initialized');
 // Chrome keeps registered user scripts across restarts, but re-applying the stored list
 // on install, update and browser start costs little and repairs any registration that
 // was dropped (for example after the user toggled "Allow User Scripts" off and on).
-chrome.runtime.onInstalled.addListener(() => { self.TethernetPageFix.apply().catch(() => {}); });
-chrome.runtime.onStartup.addListener(() => { self.TethernetPageFix.apply().catch(() => {}); });
+chrome.runtime.onInstalled.addListener(() => { self.TethernetAutoScript.apply().catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { self.TethernetAutoScript.apply().catch(() => {}); });

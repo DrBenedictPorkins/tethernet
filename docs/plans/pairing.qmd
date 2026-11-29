@@ -1,0 +1,105 @@
+---
+title: "Pairing: port-free connect"
+date: 2026-11-14
+---
+
+Replaces "paste localhost:PORT" with discovery on a fixed port range plus a one-time
+pairing. Prototype: `prototypes/pairing/` (server.mjs, extension/). Both repos implement
+this spec; the wire contract below must match exactly.
+
+## Wire contract
+
+**Port range.** The server binds the first free port in **17320–17329** on
+`CONFIG.websocket.host`. All taken: fall back to `listen(0)` (manual paste still works).
+Tests may override the range with env `TETHERNET_PORT_RANGE="a-b"`.
+
+**Request guard (server).** Every HTTP request and every WebSocket upgrade must have
+`Origin` starting with `chrome-extension://` and `Host` equal to `127.0.0.1:<port>` or
+`localhost:<port>`. Otherwise: HTTP 403, or destroy the upgrade socket. This is the real
+protection against web pages, which can reach 127.0.0.1 but cannot forge Origin.
+
+**Discovery.** `GET /tethernet/hello` returns JSON:
+
+```json
+{ "tethernet": 1, "proto": 1, "serverKey": "12 hex", "projectName": "basename(cwd)",
+  "cwd": "...", "pid": 123, "port": 17320, "clientType": "Claude Code",
+  "code": "4821", "connectedTo": "instanceId or null" }
+```
+
+`serverKey` = first 12 hex of sha256(cwd). `code` = 4 random digits, always present.
+
+**WebSocket path** stays `/extension`. The connection is not live until the first message,
+a `hello`. Nothing (no session_info, no `setExtensionConnected`, no commands) happens
+before it. Other first messages, or none within 10 s: close **4000**.
+
+hello variants (existing fields `browser`, `userScripts` stay):
+
+| Variant | Extra fields | Server checks, in order |
+|---|---|---|
+| resume | `instanceId, serverKey, token` | serverKey ≠ own → **4002** "Different Tethernet server". No saved pairing, or token or instanceId mismatch → **4001** "Pairing no longer valid; pair again". |
+| pair | `instanceId, serverKey, code` | serverKey ≠ own → **4002**. code wrong → **4003** "Wrong pairing code"; after 5 wrong codes rotate the code and log it to stderr. Correct → new token (48 hex), save, rotate code, send `{type:'paired', token, serverKey, projectName}` before session_info. |
+| legacy | none of the above | Accepted as today (manual port entry). |
+
+**Pairing store.** `~/.tethernet/pairings.json` (env override `TETHERNET_PAIRING_STORE`),
+`{ [serverKey]: { token, instanceId, pairedAt } }`, one pairing per serverKey, written
+with mode 0600. A new pair replaces the old entry, which invalidates the old token.
+
+**Take-over.** When a hello is accepted and another socket is live, close the old one with
+**4004** "Another Chrome took over this session".
+
+**After acceptance.** Existing hello handling (browser type, userScripts), then
+`setExtensionConnected`, then session_info (add `serverKey` and `paired: boolean`), then the
+onConnected callbacks.
+
+**Close codes the extension acts on.** 4001: stop, forget the pairing. 4003, 4004: stop,
+keep the pairing. 4000, 4002 and any non-4xxx close: reconnect (rescan in paired mode).
+
+## Server (tethernet-mcp)
+
+- `connection/extension.ts`: range bind, guard, `/tethernet/hello`, handshake, store,
+  take-over. Expose `getPairingCode()`, `getServerKey()`, `isDiscoverable()` (port in range).
+- Log at startup to stderr: port and pairing code.
+- `get_connection_info`: add `pairingCode`, `projectName`, `discoverable`. Hint when
+  discoverable: "Open the Tethernet popup and click Pair next to <projectName> (code NNNN)."
+  `copyToClipboard` still copies host:port; the hint then also names the manual fallback.
+- Update the `get_connection_info` description in `tools.ts` and the "Connecting your
+  browser" text in `server.ts` to match: no paste normally; once paired, the extension
+  reconnects by itself after Claude Code restarts; paste only if the popup lists no server.
+- vitest: range fallback, Origin rejection (HTTP and WS), hello JSON, pair success (paired
+  message, store written), 4003, resume success, 4001, 4002, 4004, legacy hello still works.
+  Use a temp store and a high test range.
+- CHANGELOG `[Unreleased]` entry.
+
+## Extension (tethernet)
+
+- New `pairing-lib.js` (plain script, `self.TethernetPairing = {...}`, node-testable like
+  `panel-lib.js`): `PORT_RANGE`, `probe(port, fetchImpl)` → `{port, kind:'tethernet'|'other'|'closed', ...hello}`
+  (800 ms timeout; refused → closed, timeout or non-Tethernet answer → other), `scan(fetchImpl)`,
+  `findServer(list, serverKey)`. Loaded by the service worker (importScripts) and the
+  offscreen document (script tag).
+- Storage: `tethernetInstanceId` (8 hex, created once), `tethernetPairing`
+  `{serverKey, projectName, token}`.
+- `offscreen.js`: `connect(target)`; target is `{url}` (legacy, unchanged behaviour),
+  `{mode:'pair', port, serverKey, code, instanceId}` or `{mode:'paired', serverKey, token, instanceId}`.
+  Paired mode scans for the serverKey each attempt (the server may restart on another port);
+  not found → tell the worker it is searching and retry with backoff 2 s → 10 s.
+  On `paired` message: forward to the worker and switch the target to paired mode.
+  On close: apply the close-code table; forward `{code, reason, final}` with ws_closed.
+- `service-worker.js`: startup prefers `tethernetPairing`, else `tethernetServerUrl`.
+  Messages: `scan_servers` (returns the scan plus the stored pairing's serverKey),
+  `pair {port, serverKey, code}` (removes tethernetServerUrl), `forget_pairing`.
+  `paired` from offscreen → store tethernetPairing, remove tethernetServerUrl.
+  4001 → remove tethernetPairing. Keep `lastConnectError {code, reason}` and a `searching`
+  state; include both in get_state and state broadcasts. Manual `reconnect` and
+  `disconnect` also remove tethernetPairing.
+- Popup, when not connected: list discovered Tethernet servers (scan on open and every 3 s
+  while open and disconnected). Row: projectName, `pid · port`, code (mono, prominent),
+  button "Pair" (or "Reconnect" when serverKey matches the stored pairing). None found:
+  "No Claude Code session found. Ask Claude to connect Tethernet." A link "Enter a port
+  instead" reveals the existing input form. Paired and searching: "Waiting for
+  <projectName>", "reconnects when it starts", plus "Forget". Show lastConnectError
+  reason under the list. Disconnect button forgets the pairing too.
+- Side panel: make sure it renders the new searching state sensibly.
+- Tests: `test/pairing-lib.test.mjs` with a mocked fetch.
+- CHANGELOG `[Unreleased]` entry.
+- Do not touch `prototypes/`.

@@ -19,13 +19,13 @@ chrome.runtime.sendMessage({ type: 'popup_summarize_passive_log' }, (data) => {
     <span>${timespan.durationSec}s captured</span>
   `;
 
-  // Status badge colors
-  const statusColor = (s) => s < 300 ? '#22c55e' : s < 400 ? '#f59e0b' : '#ef4444';
+  // Status colors come from the theme tokens in report.css
+  const statusClass = (s) => s < 300 ? 'st-ok' : s < 400 ? 'st-warn' : 'st-err';
 
   // Status codes row
   const statusHtml = Object.entries(statusCodes)
     .sort((a, b) => b[1] - a[1])
-    .map(([code, n]) => `<span class="badge" style="background:${statusColor(+code)}22;color:${statusColor(+code)};border-color:${statusColor(+code)}44">${code} × ${n}</span>`)
+    .map(([code, n]) => `<span class="badge ${statusClass(+code)}">${code} × ${n}</span>`)
     .join('');
 
   // Domain table
@@ -35,7 +35,7 @@ chrome.runtime.sendMessage({ type: 'popup_summarize_passive_log' }, (data) => {
       <td class="num">${d.count}</td>
       <td class="num">${fmt(d.avgMs)}</td>
       <td class="methods">${Object.entries(d.methods).map(([m,n]) => `<span class="method method-${m.toLowerCase()}">${m}</span>`).join('')}</td>
-      <td class="statuses">${Object.entries(d.statuses).map(([s,n]) => `<span style="color:${statusColor(+s)}">${s}×${n}</span>`).join(' ')}</td>
+      <td class="statuses">${Object.entries(d.statuses).map(([s,n]) => `<span class="${statusClass(+s)}">${s}×${n}</span>`).join(' ')}</td>
       <td class="slowest-cell">${d.slowest ? `<span class="slowest-ms">${fmt(d.slowest.ms)}</span> <span class="slowest-url">${truncate(d.slowest.url, 60)}</span>` : '—'}</td>
     </tr>
   `).join('');
@@ -45,7 +45,7 @@ chrome.runtime.sendMessage({ type: 'popup_summarize_passive_log' }, (data) => {
     <tr>
       <td class="num slow-ms">${fmt(e.ms)}</td>
       <td><span class="method method-${e.method.toLowerCase()}">${e.method}</span></td>
-      <td class="num"><span style="color:${statusColor(e.status)}">${e.status}</span></td>
+      <td class="num"><span class="${statusClass(e.status)}">${e.status}</span></td>
       <td class="url-cell" title="${e.url}">${truncate(e.url, 90)}</td>
     </tr>
   `).join('');
@@ -55,7 +55,7 @@ chrome.runtime.sendMessage({ type: 'popup_summarize_passive_log' }, (data) => {
     ? '<div class="none">No errors</div>'
     : `<table class="data-table"><thead><tr><th>Status</th><th>Method</th><th>ms</th><th>URL</th></tr></thead><tbody>
         ${errors.map(e => `<tr>
-          <td class="num" style="color:${statusColor(e.status)}">${e.status}</td>
+          <td class="num ${statusClass(e.status)}">${e.status}</td>
           <td><span class="method method-${e.method.toLowerCase()}">${e.method}</span></td>
           <td class="num">${fmt(e.ms)}</td>
           <td class="url-cell" title="${e.url}">${truncate(e.url, 90)}</td>

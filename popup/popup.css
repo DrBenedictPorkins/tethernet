@@ -54,6 +54,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--teal); outl
 .pipe[data-state="error"] .st { color: var(--red); }
 .pipe[data-state="off"] .st { color: var(--muted); }
 .pipe[data-state="off"] .what, .pipe[data-state="off"] .where { white-space: normal; }
+/* Disconnected: the state label sits above the message instead of beside it. */
+.pipe[data-state="off"] .status { flex-direction: column; align-items: flex-start; gap: 2px; }
+.pipe[data-state="off"] .what { font-family: inherit; font-size: 12.5px; }
 .sec.stale > :not(.label) { opacity: .4; filter: grayscale(1); }
 @keyframes flow { from { left: -30%; } to { left: 100%; } }
 @keyframes back { from { right: -20%; } to { right: 100%; } }
@@ -62,6 +65,17 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--teal); outl
 .connect { display: flex; gap: 6px; margin-top: 8px; }
 .connect input { flex: 1; min-width: 0; background: var(--panel); color: var(--fg); border: 1px solid var(--line2); border-radius: 5px; padding: 6px 8px; font: 12px var(--mono); }
 .connect input.bad { border-color: var(--red); }
+
+/* pairing: discovered sessions */
+.servers { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.server-list { display: flex; flex-direction: column; gap: 6px; }
+.srv { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: 5px; padding: 6px 8px; }
+.srv .nm { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.srv .nm b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv .nm .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv .code { font: 700 15px/1 var(--mono); letter-spacing: .12em; color: var(--teal); font-variant-numeric: tabular-nums; }
+.conn-err { font-size: 11.5px; color: var(--red); }
+.servers-foot { display: flex; justify-content: space-between; align-items: center; }
 
 /* sections */
 .sec { padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -87,6 +101,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--teal); outl
 .log .d { color: var(--muted); max-width: 110px; } .log .ms { color: var(--dim); text-align: right; min-width: 44px; font-variant-numeric: tabular-nums; }
 .log .empty { grid-column: 1 / -1; display: block; color: var(--dim); font-family: inherit; }
 .log li.new { animation: flash .8s ease-out; }
+.log li.open { cursor: pointer; border-radius: 3px; }
+.log li.open:hover { background: var(--line2, rgba(127,127,127,.15)); }
 @keyframes flash { from { background: #ff6b3533; } to { background: transparent; } }
 
 .row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }

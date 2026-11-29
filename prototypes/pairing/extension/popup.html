@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tethernet pairing</title>
+  <style>
+    :root { --bg:#14161a; --card:#1d2026; --line:#2c3038; --fg:#e6e8ec; --mute:#8b919c; --ok:#4cc38a; --warn:#e5a54b; --acc:#6ea8fe; }
+    body { margin:0; width:340px; background:var(--bg); color:var(--fg); font:13px/1.4 -apple-system, system-ui, sans-serif; }
+    header { display:flex; justify-content:space-between; align-items:center; padding:12px 14px; border-bottom:1px solid var(--line); }
+    h1 { font-size:14px; margin:0; }
+    .me { color:var(--mute); font:11px ui-monospace, Menlo, monospace; }
+    section { padding:10px 14px; display:grid; gap:8px; }
+    .label { color:var(--mute); font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
+    .status b { font-weight:600; }
+    .status.connected b { color:var(--ok); }
+    .status.error b, .status.searching b, .status.disconnected b { color:var(--warn); }
+    .row { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:8px 10px; display:grid; grid-template-columns:1fr auto; gap:2px 10px; align-items:center; }
+    .row .sub { color:var(--mute); font-size:11px; grid-column:1; }
+    .row .act { grid-row:1 / span 2; grid-column:2; }
+    .code { font:600 16px ui-monospace, Menlo, monospace; letter-spacing:.15em; color:var(--acc); }
+    .row.other { opacity:.6; }
+    button { background:var(--acc); color:#0b1220; border:0; border-radius:5px; padding:5px 10px; font:inherit; font-weight:600; cursor:pointer; }
+    button.ghost { background:transparent; color:var(--mute); border:1px solid var(--line); font-weight:400; }
+    button:focus-visible { outline:2px solid var(--fg); outline-offset:2px; }
+    .tag { font-size:11px; color:var(--mute); }
+    .tag.ok { color:var(--ok); }
+    .err { color:var(--warn); font-size:12px; }
+    .foot { display:flex; justify-content:space-between; align-items:center; color:var(--mute); font-size:11px; }
+  </style>
+</head>
+<body>
+  <header><h1>Tethernet pairing</h1><span id="me" class="me"></span></header>
+  <section>
+    <div class="label">This Chrome</div>
+    <div id="status" class="status"></div>
+  </section>
+  <section>
+    <div class="label">Found on 17320–17329</div>
+    <div id="list"></div>
+    <div id="err" class="err" hidden></div>
+    <div class="foot"><span id="free"></span><button id="rescan" class="ghost">Scan again</button></div>
+  </section>
+  <script src="popup.js"></script>
+</body>
+</html>

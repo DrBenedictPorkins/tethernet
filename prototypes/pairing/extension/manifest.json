@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Tethernet Pairing Prototype",
+  "version": "0.0.1",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Tethernet pairing" }
+}

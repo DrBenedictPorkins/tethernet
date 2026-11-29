@@ -19,7 +19,7 @@
 - **Script registry.** `list_scripts` and `run_script` run saved per-site scripts from
   `~/.tethernet/scripts/<domain>/` (or `TETHERNET_SCRIPTS_DIR`). `execute_script` takes
   `file`, `args` and `outFile`; script text and large results stay out of the conversation.
-- **Page fixes.** `save_page_fix` and `set_page_fix` keep a script running on every load of a
+- **Auto scripts.** `save_auto_script` and `set_auto_script` keep a script running on every load of a
   site, registered with `chrome.userScripts`, with or without a Claude session. Optional path
   pattern, run time, and re-run on DOM changes. The popup shows the site's fixes with a
   per-site switch.
@@ -32,6 +32,12 @@
   site.
 - **Connecting.** `get_connection_info({ copyToClipboard: true })` puts `host:port` on the
   clipboard; the popup's port box accepts a port, `host:port` or a `ws://` URL.
+- **Pairing.** The popup lists Claude Code sessions found on ports 17320–17329, each with
+  its project name, pid, port and a four-digit pairing code that should match the one
+  Claude shows. Pair stores a token. Nothing reconnects on its own: a dropped connection
+  shows "Connection lost", and Reconnect resumes the pairing with the token, on whichever
+  port the session took. `/tethernet:pair` makes the session listen. Forget and Disconnect
+  drop the pairing. The port box stays available under "Enter a port instead".
 - `navigate` waits for the top frame to finish loading (`timeout`, default 30s) and returns
   the final URL and title.
 - `get_page_text` takes `maxLength` (default 20,000) and says when it truncated.
@@ -62,7 +68,7 @@
 - **Side panel.** Opened from the popup footer, it follows the active tab and shows the
   site's saved scripts (a form built from `@args`, a Run button; the server runs the script on
   the tab; file results go to `~/Downloads/Tethernet/<domain>/`), its site specs (read-only)
-  and its page fixes with the per-site switch. It also shows the Claude → Tethernet → Page
+  and its auto scripts with the per-site switch. It also shows the Claude → Tethernet → Page
   activity for the current site, with other sites' work dimmed, and a command log that
   switches between this site and all. Adds the `sidePanel` permission.
 
@@ -91,7 +97,7 @@
 
 ### Removed
 - `site:<domain>` notes and the notes page (`report/notes.html`), replaced by site specs.
-- The old autorun of scripts stored in site notes, replaced by page fixes.
+- The old autorun of scripts stored in site notes, replaced by auto scripts.
 
 ## [1.3.0] — 2026-09-20
 

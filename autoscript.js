@@ -1,5 +1,5 @@
 /**
- * Tethernet page fixes.
+ * Tethernet auto scripts.
  *
  * Scripts the user asked to run on every load of a site (for example removing an
  * overlay). The MCP server owns the list: the files live in ~/.tethernet/scripts with an
@@ -8,17 +8,19 @@
  * runs them on matching page loads with or without a Claude session, and keeps them
  * across browser restarts.
  *
- * The popup can switch fixes off per site. That choice is local to this browser and is
+ * The popup can switch scripts off per site. That choice is local to this browser and is
  * kept in chrome.storage.local, separately from the list the server sends.
  *
- * Loaded with importScripts('pagefix.js'). Exposes self.TethernetPageFix.
+ * Loaded with importScripts('autoscript.js'). Exposes self.TethernetAutoScript.
  */
 (function () {
   'use strict';
 
-  const LIST_KEY = 'tethernetPageFixes';
-  const DISABLED_KEY = 'tethernetPageFixesDisabledDomains';
-  const ID_PREFIX = 'pagefix:';
+  const LIST_KEY = 'tethernetAutoScripts';
+  const DISABLED_KEY = 'tethernetAutoScriptsDisabledDomains';
+  const ID_PREFIX = 'autoscript:';
+  // Registrations made before the rename to auto scripts; removed on the next apply.
+  const LEGACY_PREFIX = 'pagefix:';
   const RUN_AT = { start: 'document_start', end: 'document_end', idle: 'document_idle' };
 
   async function stored() {
@@ -31,19 +33,19 @@
     try { await chrome.userScripts.getScripts(); return true; } catch (_) { return false; }
   }
 
-  function regId(fix) {
-    return ID_PREFIX + fix.id.replace(/[^A-Za-z0-9_.:-]/g, ':');
+  function regId(script) {
+    return ID_PREFIX + script.id.replace(/[^A-Za-z0-9_.:-]/g, ':');
   }
 
-  // Makes Chrome's registrations match the stored list: drops every page fix this module
-  // registered, then registers the enabled ones whose site is not switched off.
+  // Makes Chrome's registrations match the stored list: drops every auto script this module
+  // registered (including old pagefix: ids), then registers the enabled ones whose site is not switched off.
   async function apply() {
     const { list, disabled } = await stored();
     if (!(await available())) {
       return { registered: 0, total: list.length, userScripts: 'off' };
     }
     const existing = await chrome.userScripts.getScripts();
-    const ours = existing.filter(s => s.id.startsWith(ID_PREFIX)).map(s => s.id);
+    const ours = existing.filter(s => s.id.startsWith(ID_PREFIX) || s.id.startsWith(LEGACY_PREFIX)).map(s => s.id);
     if (ours.length) await chrome.userScripts.unregister({ ids: ours });
     const wanted = list.filter(f => f.enabled !== false && !disabled.has(f.domain));
     const errors = [];
@@ -71,7 +73,7 @@
   }
 
   async function sync(params) {
-    const list = Array.isArray(params && params.fixes) ? params.fixes : [];
+    const list = Array.isArray(params && params.scripts) ? params.scripts : [];
     await chrome.storage.local.set({ [LIST_KEY]: list });
     return apply();
   }
@@ -87,18 +89,18 @@
     return host === domain || host.endsWith('.' + domain);
   }
 
-  // Fixes whose site covers this URL's host, for the popup. Path patterns are not
+  // Scripts whose site covers this URL's host, for the popup. Path patterns are not
   // evaluated here: "applies to this site" is what the popup reports.
   async function forUrl(url) {
     const host = siteOf(url);
-    if (!host) return { domain: null, fixes: [], enabled: true };
+    if (!host) return { domain: null, scripts: [], enabled: true };
     const { list, disabled } = await stored();
-    const fixes = list.filter(f => covers(f.domain, host));
-    const domain = fixes.length ? fixes[0].domain : host.replace(/^www\./, '');
+    const scripts = list.filter(f => covers(f.domain, host));
+    const domain = scripts.length ? scripts[0].domain : host.replace(/^www\./, '');
     return {
       domain,
       enabled: !disabled.has(domain),
-      fixes: fixes.map(f => ({ name: f.name, description: f.description, path: f.path, enabled: f.enabled !== false })),
+      scripts: scripts.map(f => ({ name: f.name, description: f.description, path: f.path, enabled: f.enabled !== false })),
     };
   }
 
@@ -109,5 +111,5 @@
     return apply();
   }
 
-  self.TethernetPageFix = { sync, apply, forUrl, setSiteEnabled, _internals: { regId, covers, RUN_AT } };
+  self.TethernetAutoScript = { sync, apply, forUrl, setSiteEnabled, _internals: { regId, covers, RUN_AT } };
 })();

@@ -1,10 +1,10 @@
 /**
  * Tethernet side panel: the active tab's site, its saved scripts (with a form and a Run
- * button), its site specs and its page fixes.
+ * button), its site specs and its auto scripts.
  *
  * Scripts and specs live on disk, so they come from the MCP server through the service
  * worker (panel_request). Scripts run on the server, which sends them to this tab as
- * run_script does. Page fixes are read from the extension's own copy and work offline.
+ * run_script does. Auto scripts are read from the extension's own copy and work offline.
  */
 (function () {
   'use strict';
@@ -18,6 +18,7 @@
   let tab = null;            // { id, url }
   let domain = null;
   let connected = false;
+  let waitingFor = null;     // project name while paired and that session is not running
   let site = null;           // server answer for domain: { specs, scripts, outputDir }
   let loadSeq = 0;
   const results = new Map(); // `${domain}/${name}` -> result element, kept across re-renders
@@ -77,11 +78,31 @@
     });
   });
 
+  // --- overview page: every spec, script and auto script with code, built by the server ---
+
+  function renderOverviewButton() {
+    const b = $('open-overview');
+    b.disabled = !connected;
+    b.title = connected
+      ? 'Open every spec, script and auto script, with code, in a page'
+      : 'Needs a connected Claude Code session';
+  }
+  $('open-overview').addEventListener('click', () => {
+    const selected = document.querySelector('.tabsbar button.on');
+    const section = selected && selected.dataset.tab === 'specs' ? 'specs' : 'scripts';
+    chrome.runtime.sendMessage({ type: 'popup_open_overview', domain: domain || '', section }).catch(() => {});
+  });
+
   // --- connection ---
 
   function renderConn() {
     $('conn').className = 'conn' + (connected ? '' : ' off');
-    $('conn-text').textContent = connected ? 'Connected' : 'Disconnected';
+    $('conn-text').textContent = connected ? 'Connected' : waitingFor != null ? 'Connection lost' : 'Disconnected';
+    renderOverviewButton();
+  }
+
+  function waitingOf(st) {
+    return st && st.connectionState !== 'connected' && st.lastConnectError && st.lastConnectError.lost ? (st.lostName || '') : null;
   }
 
   // --- loading the site ---
@@ -100,7 +121,7 @@
     renderLog(null);
     $('site-name').textContent = domain || 'No website';
     $('site-tile').textContent = domain ? domain[0] : '?';
-    loadFixes();
+    loadAutoScripts();
     if (!domain) { site = null; renderScripts(); renderSpecs(); return; }
     if (!connected) { site = null; renderScripts(); renderSpecs(); return; }
     if (changed) { site = null; renderScripts(true); renderSpecs(true); }
@@ -115,7 +136,7 @@
 
   function notConnectedNote(what) {
     return el('p', { class: 'empty' },
-      `Connect Tethernet to see this site's ${what}. Ask Claude to `, el('b', { text: 'connect Tethernet' }), ', then paste the port in the popup.');
+      `Connect Tethernet to see this site's ${what}. Run `, el('b', { text: '/tethernet:pair' }), ' in Claude Code, then pair in the popup.');
   }
 
   // --- scripts ---
@@ -290,32 +311,32 @@
       el('p', { class: 'empty', text: 'Read-only. Ask Claude to add or change specs.' }));
   }
 
-  // --- page fixes (local, works offline) ---
+  // --- auto scripts (local, works offline) ---
 
-  function loadFixes() {
-    const pane = $('pane-fixes');
+  function loadAutoScripts() {
+    const pane = $('pane-auto');
     if (!tab || !domain) {
-      $('n-fixes').textContent = '';
-      pane.replaceChildren(el('p', { class: 'empty', text: 'Open a website to see its page fixes.' }));
+      $('n-auto').textContent = '';
+      pane.replaceChildren(el('p', { class: 'empty', text: 'Open a website to see its auto scripts.' }));
       return;
     }
-    chrome.runtime.sendMessage({ type: 'popup_get_page_fixes', url: tab.url }).then(info => {
-      const fixes = (info && info.fixes) || [];
-      $('n-fixes').textContent = String(fixes.length);
-      if (!fixes.length) {
-        pane.replaceChildren(el('p', { class: 'empty', text: `No page fixes on ${domain}. Ask Claude to save one when a change should survive reloads.` }));
+    chrome.runtime.sendMessage({ type: 'popup_get_auto_scripts', url: tab.url }).then(info => {
+      const scripts = (info && info.scripts) || [];
+      $('n-auto').textContent = String(scripts.length);
+      if (!scripts.length) {
+        pane.replaceChildren(el('p', { class: 'empty', text: `No auto scripts on ${domain}. Ask Claude to save one when a change should survive reloads.` }));
         return;
       }
-      const toggle = el('input', { type: 'checkbox', id: 'fix-site-toggle', checked: !!info.enabled });
+      const toggle = el('input', { type: 'checkbox', id: 'auto-site-toggle', checked: !!info.enabled });
       toggle.addEventListener('change', () => {
-        chrome.runtime.sendMessage({ type: 'popup_set_page_fixes_enabled', domain: info.domain, enabled: toggle.checked }).catch(() => {});
+        chrome.runtime.sendMessage({ type: 'popup_set_auto_scripts_enabled', domain: info.domain, enabled: toggle.checked }).catch(() => {});
       });
       pane.replaceChildren(
-        el('div', { class: 'sitefix' },
-          el('label', { for: 'fix-site-toggle', text: `Page fixes on ${info.domain}` }),
+        el('div', { class: "siteauto" },
+          el('label', { for: 'auto-site-toggle', text: `Auto scripts on ${info.domain}` }),
           el('span'),
           el('label', { class: 'toggle' }, toggle, el('span', { class: 'slider' }))),
-        ...fixes.map(f => el('div', { class: 'fix' },
+        ...scripts.map(f => el('div', { class: "auto" },
           el('div', {},
             el('div', { class: 'nm', text: f.name + (f.enabled ? '' : ' (off)') }),
             f.description ? el('div', { class: 'ds', text: f.description }) : null,
@@ -360,9 +381,16 @@
     const lastHere = a && a.log ? a.log.find(mine) : null;
 
     if (!connected) {
-      state = 'off'; st = 'Not connected';
-      what = 'Ask Claude to connect Tethernet';
-      where = 'Then paste the port in the popup';
+      state = 'off';
+      if (waitingFor != null) {
+        st = 'Connection lost';
+        what = `Lost ${waitingFor || 'Claude Code'}`;
+        where = 'Reconnect in the popup';
+      } else {
+        st = 'Not connected';
+        what = 'Run /tethernet:pair in Claude Code';
+        where = 'Then pair in the popup';
+      }
     } else if (here.length && (phase === 'receiving' || phase === 'executing')) {
       const cur = here[here.length - 1];
       state = phase; st = phase === 'receiving' ? 'Received' : 'Executing';
@@ -421,12 +449,143 @@
     }
     const newestBefore = prev && prev.log && prev.log[0] ? prev.log[0].t : null;
     ul.replaceChildren(...entries.slice(0, LOG_ROWS).map((e, i) => el('li',
-      { class: i === 0 && newestBefore != null && e.t !== newestBefore ? 'new' : null, title: !e.ok && e.error ? e.error : null },
+      { class: `open${i === 0 && newestBefore != null && e.t !== newestBefore ? ' new' : ''}`,
+        title: !e.ok && e.error ? `${e.error}\nClick to see what was sent and received.` : 'Click to see what was sent and received.',
+        'data-entry': e.id || '' },
       el('span', { class: e.ok ? 'ok' : 'no', text: e.ok ? '✓' : '✗' }),
       el('span', { text: e.action }),
       el('span', { class: 'd', text: scope === 'all' ? (e.domain || '—') : formatAgo(Date.now() - e.t) + ' ago' }),
       el('span', { class: 'ms', text: e.ok ? formatMs(e.ms) : 'error' }))));
   }
+
+  // --- one command's details, shown in place of the panel's main view ---
+
+  let detailId = null;       // entry id on screen, or null when the main view shows
+  let detailEntry = null;    // that entry with its params and result
+  let detailSeq = 0;
+  let homeScroll = 0;
+
+  // The commands Prev and Next step through: the list as shown (this site or all),
+  // or the whole log when the entry is not on this site.
+  function navList() {
+    const log = (activity && activity.log) || [];
+    const shown = scope === 'tab' ? log.filter(mine) : log;
+    return shown.some(e => e.id === detailId) ? shown : log;
+  }
+
+  function pretty(v) {
+    if (v === null || v === undefined) return '(nothing)';
+    if (typeof v === 'string') return v;
+    if (v && v.truncated === true && typeof v.text === 'string') return v.text;
+    try { return JSON.stringify(v, null, 2); } catch (_) { return String(v); }
+  }
+
+  function block(title, value, cls) {
+    const text = pretty(value);
+    const copy = el('button', { class: 'ghost', type: 'button', text: 'Copy' });
+    copy.addEventListener('click', () => {
+      navigator.clipboard.writeText(text).then(() => {
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
+      }).catch(() => {});
+    });
+    const note = value && value.truncated === true
+      ? el('div', { class: 'trunc', text: `Cut to the first ${value.text.length.toLocaleString()} of ${value.size.toLocaleString()} characters.` })
+      : null;
+    return el('div', { class: `block${cls ? ' ' + cls : ''}` }, el('h3', {}, title, copy), el('pre', { text }), note);
+  }
+
+  function renderDetailBar() {
+    const list = navList();
+    const i = list.findIndex(e => e.id === detailId);
+    $('dt-pos').textContent = i >= 0 ? `${i + 1} of ${list.length}` : 'no longer in the log';
+    $('dt-prev').disabled = i <= 0;
+    $('dt-next').disabled = i < 0 || i >= list.length - 1;
+  }
+
+  function renderDetail() {
+    const e = detailEntry;
+    const head = $('dt-head');
+    const body = $('dt-body');
+    renderDetailBar();
+    if (!e) {
+      head.replaceChildren();
+      body.replaceChildren(el('div', { class: 'empty', text: 'This command is no longer in the log.' }));
+      return;
+    }
+    head.replaceChildren(
+      el('div', { class: 'dt-title' },
+        el('span', { class: e.ok ? 'ok' : 'no', text: e.ok ? '✓' : '✗' }),
+        el('span', { class: 'dt-action', text: e.action })),
+      el('div', { class: 'dt-meta' },
+        e.domain || 'no site',
+        e.tabId != null ? ` · tab ${e.tabId}` : '',
+        ` · ${new Date(e.t).toLocaleTimeString()}`,
+        ` · ${formatMs(e.ms)}`,
+        e.ok ? '' : ' · failed'));
+    body.replaceChildren(...[
+      block('Sent', 'params' in e ? e.params : '(not recorded: this command ran before the log kept details)'),
+      e.ok ? block('Received', e.result) : block('Error', e.error, 'err'),
+      !e.ok && e.result != null ? block('Received', e.result) : null].filter(Boolean));
+    body.scrollTop = 0;
+  }
+
+  async function showDetail(id) {
+    if (!id) return;
+    if (detailId == null) homeScroll = document.querySelector('main').scrollTop;
+    detailId = id;
+    $('home').hidden = true;
+    $('detail').hidden = false;
+    const seq = ++detailSeq;
+    const log = await chrome.runtime.sendMessage({ type: 'get_activity_log' }).catch(() => null);
+    if (seq !== detailSeq) return;
+    detailEntry = (log && log.entries || []).find(e => e.id === id) || null;
+    renderDetail();
+    $('dt-back').focus();
+  }
+
+  function hideDetail() {
+    detailSeq++;
+    detailId = null;
+    detailEntry = null;
+    $('detail').hidden = true;
+    $('home').hidden = false;
+    document.querySelector('main').scrollTop = homeScroll;
+    renderLog(null);
+  }
+
+  function step(delta) {
+    const list = navList();
+    const i = list.findIndex(e => e.id === detailId);
+    const next = list[i + delta];
+    if (i >= 0 && next) showDetail(next.id);
+  }
+
+  $('log').addEventListener('click', (ev) => {
+    const li = ev.target.closest('li[data-entry]');
+    if (li && li.getAttribute('data-entry')) showDetail(li.getAttribute('data-entry'));
+  });
+  $('dt-back').addEventListener('click', hideDetail);
+  $('dt-prev').addEventListener('click', () => step(-1));
+  $('dt-next').addEventListener('click', () => step(1));
+  document.addEventListener('keydown', (ev) => {
+    if (detailId == null) return;
+    if (ev.key === 'Escape') hideDetail();
+    else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') step(-1);
+    else if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') step(1);
+  });
+
+  // A row clicked in the popup opens the panel at that command. The popup leaves the
+  // entry id in session storage, since the panel may not be open yet to receive a message.
+  const PENDING_KEY = 'tethernetPanelEntry';
+  function takePending(p) {
+    if (!p || !p.id || (p.windowId != null && p.windowId !== windowId)) return;
+    chrome.storage.session.remove(PENDING_KEY).catch(() => {});
+    showDetail(p.id);
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'session' && changes[PENDING_KEY] && changes[PENDING_KEY].newValue) takePending(changes[PENDING_KEY].newValue);
+  });
 
   function setPhase(p) { phase = p; renderPipe(); }
 
@@ -434,6 +593,7 @@
     const prev = activity;
     activity = next;
     renderLog(prev);
+    if (detailId != null) renderDetailBar();
     clearTimeout(phaseTimer);
     if (event === 'begin' && next.current && mine(next.current)) {
       setPhase('receiving');
@@ -481,6 +641,7 @@
     if (message.type === 'state_changed') {
       const was = connected;
       connected = message.connectionState === 'connected';
+      waitingFor = waitingOf(message);
       renderConn();
       renderPipe();
       renderLog(null);
@@ -498,9 +659,12 @@
     windowId = w.id;
     const state = await chrome.runtime.sendMessage({ type: 'get_state' }).catch(() => null);
     connected = !!state && state.connectionState === 'connected';
+    waitingFor = waitingOf(state);
     renderConn();
     activity = await chrome.runtime.sendMessage({ type: 'get_activity' }).catch(() => null);
     setScope(scope);
     refreshTab();
+    const pending = await chrome.storage.session.get(PENDING_KEY).catch(() => ({}));
+    takePending(pending[PENDING_KEY]);
   })();
 })();

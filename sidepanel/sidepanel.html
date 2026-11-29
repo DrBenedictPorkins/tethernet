@@ -12,6 +12,7 @@
     <span id="conn" class="conn off"><i></i><span id="conn-text">Disconnected</span></span>
   </header>
 
+  <div id="home" class="home">
   <section id="pipe" class="pipe" data-state="off" aria-live="polite">
     <div class="lane">
       <span class="node n-claude">Claude</span>
@@ -43,19 +44,32 @@
     <span id="site-tile" class="tile">?</span>
     <b id="site-name">No site</b>
     <span class="sub">follows the active tab</span>
+    <button id="open-overview" type="button" class="ghost" title="Open every spec, script and auto script, with code, in a page">Overview</button>
   </div>
 
   <nav class="tabsbar" role="tablist">
     <button id="tab-scripts" class="on" data-tab="scripts" role="tab" aria-selected="true">Scripts<span id="n-scripts" class="n"></span></button>
     <button id="tab-specs" data-tab="specs" role="tab" aria-selected="false">Specs<span id="n-specs" class="n"></span></button>
-    <button id="tab-fixes" data-tab="fixes" role="tab" aria-selected="false">Page fixes<span id="n-fixes" class="n"></span></button>
+    <button id="tab-auto" data-tab="auto" role="tab" aria-selected="false">Auto scripts<span id="n-auto" class="n"></span></button>
   </nav>
 
   <main>
     <section id="pane-scripts" class="pane" data-pane="scripts"></section>
     <section id="pane-specs" class="pane" data-pane="specs" hidden></section>
-    <section id="pane-fixes" class="pane" data-pane="fixes" hidden></section>
+    <section id="pane-auto" class="pane" data-pane="auto" hidden></section>
   </main>
+  </div>
+
+  <section id="detail" class="detail" hidden aria-label="Command details">
+    <div class="dt-bar">
+      <button id="dt-back" type="button" class="ghost">&lsaquo; Back</button>
+      <span id="dt-pos" class="dt-pos"></span>
+      <button id="dt-prev" type="button" class="ghost" title="Newer command">Prev</button>
+      <button id="dt-next" type="button" class="ghost" title="Older command">Next</button>
+    </div>
+    <div id="dt-head" class="dt-head"></div>
+    <div id="dt-body" class="dt-body"></div>
+  </section>
 
   <script src="panel-lib.js"></script>
   <script src="sidepanel.js"></script>

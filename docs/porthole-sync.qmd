@@ -1,0 +1,109 @@
+---
+title: "Tethernet changes to carry into Porthole"
+---
+
+Changes made in Tethernet that the Porthole/Foxhole session may need to mirror.
+Newest first. Each entry names the behaviour, the files, and what Porthole should check.
+
+## 2026-11-12: fixes from the playbook test (NYT, NYT Cooking, Stamford Advocate, GitHub)
+
+| # | Problem | Change | Files |
+|---|---|---|---|
+| 1 | `stop_network_capture` returned the whole capture (1.6 MB on NYT Cooking). | Returns `{ stopped, summary }`: counts, status and method distributions, top hosts, body bytes. Detail comes from `find_in_capture`, `get_capture({ mode: "slim" })`, `get_capture({ entries })`. | `service-worker.js` (case `stop_network_capture`), `tools.ts` |
+| 2 | `find_in_capture` defaulted to `scope: response_body`, so URL searches found nothing. | Default scope is `all` (url, request body, response body, headers). | `service-worker.js` (`findInCapture`), `tools.ts` |
+| 3 | `get_cookies` put every value, including httpOnly session cookies, into the conversation. | Values omitted by default; each cookie gets `valueLength`. `includeValues: true` returns them. `tabId` is no longer required when `url` is given. | `handlers.ts` (`redactCookies`), `tools.ts`, `playbooks/security-privacy.md` |
+| 4 | `find_beacons` returned every full tracker URL (about 40 KB). | Per vendor: `count`, `hosts`, `uniqueUrls`, up to 3 `sampleUrls` cut to 200 chars, `lastTs`. | `service-worker.js` (case `find_beacons`), `tools.ts` |
+| 5 | `navigate` returned before the page loaded: stale `get_page_text`, "Frame with ID 0 was removed" after a redirect. | Waits for `webNavigation.onCompleted` on the top frame (redirects included; `ERR_ABORTED` ignored; hash or history changes count as done). Optional `timeout`, default 30 s, max 50 s. Returns `{ navigated, loaded, url, title, note? }`. | `service-worker.js` (`waitForTopFrameLoad`, `handleNavigate`), `handlers.ts`, `tools.ts` |
+| 6 | `get_page_text` had no size cap (about 30 KB of navigation on NYT Cooking). | `maxLength`, default 20000; longer text is cut with a note naming `maxLength`, `selector` and the `article`/`readability` modes. | `handlers.ts`, `tools.ts`, `playbooks/extract-content.md` |
+| 8 | Observer recorded CORS preflights and flag/RUM traffic as site APIs. | `OPTIONS` skipped. Added hosts: statsig, launchdarkly, optimizely, bmtrcs, chartbeat, comscore, nielsen, criteo, taboola, outbrain, amazon-adsystem, adnxs, rubicon, pubmatic, casalemedia, krxd. Added paths: `/statsig/`, `/rgstr`, `abra-config`. | `observer.js`, `test/observer.test.mjs` |
+| 9 | The `intercept_requests` hook vanished when a click navigated; `get_intercepted_requests` returned an empty list with no explanation. | `get_intercepted_requests` returns `installed: false` with a note to re-install. Both tool descriptions say the hook does not survive navigation. | `handlers.ts`, `tools.ts` |
+| 7 | A caller's script ending in a promise that rejects came back as `null` with no error. | New dependency `acorn` (^8.19). `settleFinalPromise` parses the script and rewrites only its last top-level expression: assigned to a block-scoped temporary, then a thenable gets `.then(v => v, e => ({ __tethernet_error }))`, which the extension already throws as an error. No function wrapper, so var and function scope is unchanged. Unparseable scripts, or ones not ending in an expression, are sent unchanged. Applied to `execute_script` and `run_script`. | `package.json`, `src/mcp/settle-promise.ts` (+ test), `handlers.ts` (`runScriptString`) |
+
+| 10 | Every new domain got "No site notes exist for X", from the old site-notes feature that site specs replace. | Site notes retired (see below). | see below |
+
+## 2026-11-12: site notes retired, replaced by site specs
+
+Site notes (`chrome.storage.local` keys `site:<domain>`, shipped in extension v1.3.0 on 2026-09-20) are gone. Site specs in `~/.tethernet/sites/<domain>/specs.json` replace them. v1.3.0 likely had no outside users, so there is no migration path for others.
+
+Migrated by hand, then deleted from browser storage:
+
+- `site:nextdoor.com` (2026-08-09) -> nextdoor.com specs: profile, api PersonalizedFeed, api other feed operations, workflow pull-feed script.
+- `site:sweetspotfarms.com` (2026-11-12) -> sweetspotfarms.com specs: profile, api Dutchie GraphQL, storage access-token, workflow fetch edibles/orders scripts.
+
+Removed:
+
+| Where | What |
+|---|---|
+| `service-worker.js` | Detector 2 (`noteDomainCoverage`): per-domain delivery of `site:*` records and the "No site notes exist" hint. Delivery dedupe (`chrome.storage.session` keys `__tethernet_notes_sent__`, `__tethernet_notes_pid__`), `onSessionPid`, `noteTabDomain`, `markDelivered`, `pendingNotes`. The `storage_set` special case for `site:` keys. The `popup_get_site_notes` message. |
+| `popup/` | Per-domain notes count, the "View Notes" button, `.site-notes` CSS. |
+| `report/notes.html`, `report/notes.js` | The Site Notes report page (deleted). |
+| `handlers.ts` | The `_tethernetSiteNotes` sideband and its "Stored notes for X" block. |
+| `tools.ts` | `browser_storage_*` descriptions no longer teach the `site:<domain>` convention; they point at `get_site_specs` / `save_site_spec`. |
+
+Kept, renamed "Site spec reminders" (popup and onboarding), reworded to point at specs: the former "Note reminders" toggle and its two hints (a selector that failed then worked -> `save_site_spec` type dom; a capture with 5+ endpoints -> `save_site_spec` type api). The capture hint no longer checks for a recent `site:` write, so it fires after every such capture.
+
+Still reads `site:<domain>`: autorun (`autorun_check` in `service-worker.js`, triggered from `content.js`). Nothing documents it any more and no stored record uses it. Decision pending.
+
+What Porthole should check: if Porthole has its own browser-storage notes, the same retirement applies once it merges into Tethernet; its site knowledge should go to `~/.tethernet/sites/<domain>/specs.json`.
+
+What Porthole should check:
+
+- Any tool that returns a capture, cookie list, beacon list or page text: does it cap the payload, and does it keep credential values out by default?
+- Any navigate tool: does it wait for the top-frame load before returning?
+- Porthole's API observer, if it has one: does it drop `OPTIONS` and the hosts above?
+- Porthole's preset prompts that call these tools: same wording changes as the two playbooks above.
+
+## 2026-11-12: show_overview tool
+
+New MCP tool `show_overview` (no arguments). It builds a read-only HTML page from disk and opens it in a new Chrome tab: every playbook (built-in and user, full text), every site spec grouped by domain (type, title, id, age, content), and every registry script (header fields and code). Written to `~/.tethernet/overview.html` on each call. If the extension is not connected it falls back to the macOS `open` command, then to returning the path. The tool result carries only counts and the path, never the contents. `get_started` tells the session to call it when the user asks what playbooks, specs or scripts exist.
+
+Files: `src/mcp/overview.ts` (+ test), `handlers.ts` (`showOverview`), `tools.ts`; `ageLabel` exported from `site-specs.ts`.
+
+What Porthole should check: if Porthole has a way to browse its stored site knowledge, it maps onto this page.
+
+## 2026-11-12: popup redesign, activity tracking, clipboard connect
+
+- New `activity.js` (extension, loaded with `importScripts`): tracks each server command (begin/end, site, duration, ok or error), per-session counts reset on a new server PID, last 4 commands, mirrored to `chrome.storage.session`. Drives the toolbar badge: `•••` busy (after 250 ms), `REC` capture, `ERR` last command failed. Test: `test/activity.test.mjs`.
+- Popup rewritten (`popup.html`, `popup.css`, `popup.js`): header with connection state and disconnect icon, "Talking to" line, Claude -> Tethernet -> Page pipeline animation, "Working on" site with spec and script counts, session stats and last-4 log, compact toggles, warnings only when they apply, footer with version and revoke consent. Mockup: `docs/mockups/popup-redesign.html`.
+- New internal action `note_site_info { domain, specs, scripts }` (server -> extension, over the existing command channel, not counted as activity). Sent on the first call per domain and after each spec save or delete.
+- Connect by clipboard: `get_connection_info({ copyToClipboard: true })` puts `localhost:PORT` on the clipboard (pbcopy / clip / wl-copy, xclip, xsel). The popup focuses the port box when disconnected and accepts `PORT`, `host:PORT` or `ws://host:PORT/extension`. Server instructions tell the session to use it when the user asks to connect. Test: `src/mcp/clipboard.test.ts`.
+
+What Porthole should check: an equivalent activity indicator if Porthole has its own popup; the connect flow if it also uses a per-session port.
+
+## 2026-11-12: capture hint names the right site
+
+The "Capture yielded N endpoints" hint named the host of the first captured request (on sweetspotfarms.com that was `extensions.sweetspot.dutchie.partners`). It now uses the captured tab's URL, falling back to the main-document entry if the tab is gone. `noteCaptureYield` is async and awaited in `stopCapture`. File: `service-worker.js`.
+
+## 2026-11-12: get_active_tab picks the focused window
+
+`get_active_tab` returned the first tab with `active: true`, but every Chrome window has one, so with two windows it could pick the wrong window (seen: printables.com instead of the focused sweetspotfarms.com tab). `list_tabs` now adds `focusedWindow: true` for tabs in `chrome.windows.getLastFocused({ windowTypes: ['normal'] })`; `get_active_tab` prefers `active && focusedWindow`, falling back to the first active tab for older extensions. All 14 playbooks now say "get_active_tab, or in list_tabs the one with active: true and focusedWindow: true". Files: `service-worker.js` (`handleListTabs`), `handlers.ts`, `tools.ts`, `playbooks/*.md`, test in `handlers.test.ts`.
+
+What Porthole should check: any "current tab" logic that queries `active: true` without the window.
+
+## 2026-11-12: server bookkeeping calls left out of the activity display
+
+The server's own `list_tabs` lookups (tab URL for site specs, cookies, polling in wait_for_url / wait_for_navigation, get_connection_status) were counted and listed in the popup as if Claude had called `list_tabs`. They now carry `_internal: true` and the extension skips them in `activity.js`. `get_active_tab`'s lookup carries `_activityAs: 'get_active_tab'` so it shows under that name. The worker strips both keys before routing, so no handler sees them. A user's own `list_tabs` call is unchanged. Files: `handlers.ts` (`INTERNAL` constant), `service-worker.js` (`handleServerCommand`), test in `handlers.test.ts`.
+
+## 2026-11-12: page fixes (persistent per-site scripts)
+
+A page fix is a registry script with an `@autorun` header that Chrome runs on every matching page load, with or without a Claude session (Tampermonkey-style), e.g. to remove an overlay that comes back on reload.
+
+- **File format** (`~/.tethernet/scripts/<domain>/<name>.js`, or `TETHERNET_SCRIPTS_DIR`): one function expression, called with no arguments. Header tags: `@autorun`, optional `@path /pattern/*` (default every page), `@run-at start|end|idle` (default idle), `@watch` (re-run, debounced, on DOM changes, observer paused during the run), `@world USER_SCRIPT|MAIN` (default USER_SCRIPT), `@disabled`.
+- **Server** (`src/mcp/pagefix.ts` + test): `save_page_fix` (validates the code is one function expression with acorn, writes the file, syncs), `set_page_fix` (enable, disable by editing `@disabled`, or delete; syncs). `parseScriptHeader` reads the new tags; `list_scripts` shows them. Match patterns cover the domain and its subdomains. The full list is sent as internal action `sync_page_fixes` on every extension connect (`ExtensionConnectionHandler.onConnected`, wired in `server.ts`) and after each change. `show_overview` badges page fixes. `get_started` has a PAGE FIXES section.
+- **Extension** (`pagefix.js` + `test/pagefix.test.mjs`): stores the list in `chrome.storage.local`, unregisters every `pagefix:*` registration and registers the enabled ones with `chrome.userScripts.register`. Re-applied on install and browser start. Popup row "N page fixes on <site>" with a per-site switch (kept locally, `tethernetPageFixesDisabledDomains`). Needs "Allow User Scripts".
+- **Removed**: the old autorun (`autorun_check` in `content.js` and `service-worker.js`), which ran scripts from retired `site:<domain>` notes.
+
+What Porthole should check: any per-site injection it has should move to this format.
+
+## 2026-11-13: popup shows the current tab's site; disconnected state dimmed
+
+- **Site section**: labelled "This site" and shows the tab the popup opened on, with its spec and script counts; falls back to Claude's last site ("Working on" / "Last worked on") on non-web tabs. The popup sends `popup_site_info`; the worker sends the unsolicited event `{type: 'site_info_request', domain}` to the server, which answers with `note_site_info` (`handleExtensionEvent` in `handlers.ts`, test in `overview.test.ts`). `activity.js` snapshots now include `sites` (all known counts).
+- **Disconnected**: the site and stats sections are greyed out; stats are labelled "Last session". The connect hint reads "Ask Claude to connect Tethernet / It copies the port; paste it below" and wraps.
+- **Talking to** row: port and pid on a second line so nothing is cut off.
+- **Count chips open the overview**: a non-zero "N specs" / "N scripts" chip is a button. The popup sends `popup_open_overview`; the worker sends the event `{type: 'open_overview', domain, section: 'specs'|'scripts'}`; the server builds the page and opens `overview.html#spec-<domain>` or `#script-<domain>`, which expands and scrolls to that site. The server's `create_tab` carries `_activityAs: 'show_overview'`. Test in `overview.test.ts`.
+
+## 2026-11-13: side panel (branch `side-panel` in both repos)
+
+- **Side panel** (`sidepanel/`, permission `sidePanel`, opened from the popup footer): follows the active tab; Scripts (form from `@args`, Run), Specs (read-only), Page fixes (local, per-site switch). Requests go `panel_request` event → server → `panel_response` action with the same id; ops `site`, `run` (server runs the registry script; `@output file` results to `~/Downloads/Tethernet/<domain>/`, `TETHERNET_OUTPUT_DIR` overrides), `reveal` (Finder). `run_script` logic moved to `runRegistryScript`. Tests: `panel.test.ts`, `test/panel-lib.test.mjs`.
+- **Tab-scoped activity**: `activity.js` records `tabId` per command (from params, or `create_tab`'s result), keeps 50 log entries (popup shows 4) and exposes `running`. The panel's Claude → Tethernet → Page pipeline animates only for commands on its tab; work on another tab shows dimmed as "Elsewhere". Log has This tab / All.
+- **Site counts**: `note_site_info` broadcasts only when counts change; the panel's `site` request also refreshes the popup's counts.

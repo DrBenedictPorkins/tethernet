@@ -66,6 +66,15 @@ function initMainUI() {
   let activity = null;
   let phase = 'idle';
   let phaseTimer = null;
+  // Pairing (docs/plans/pairing.qmd)
+  let lostName = null;            // project of the session whose connection was lost
+  let lastConnectError = null;    // { code, reason }
+  let pairing = null;             // { serverKey, projectName } of the stored pairing
+  let pairingWith = null;         // { serverKey, projectName } while a Pair click is in flight
+  let servers = null;             // Tethernet servers from the last scan; null before the first
+  let pairedServerKey = null;
+  let manualOpen = false;         // "Enter a port instead" clicked
+  let scanning = false;
 
   const PROTECTED_URL_PATTERNS = [
     /^about:/,
@@ -108,14 +117,15 @@ function initMainUI() {
     conn.className = 'conn ' + (connectionState === 'connected' ? '' : connectionState === 'connecting' ? 'connecting' : 'off');
     $('conn-text').textContent = connectionState === 'connected'
       ? `Connected${connectedAt ? ' · ' + formatDuration(Date.now() - connectedAt) : ''}`
-      : connectionState === 'connecting' ? 'Connecting' : 'Disconnected';
+      : connectionState === 'connecting' ? 'Connecting' : lastConnectError && lastConnectError.lost ? 'Connection lost' : 'Disconnected';
     $('disconnect-btn').classList.toggle('hidden', connectionState !== 'connected');
     const form = $('connect-form');
     const wasHidden = form.classList.contains('hidden');
-    form.classList.toggle('hidden', connectionState === 'connected');
-    // Ready for a paste the moment the popup opens disconnected.
-    if (wasHidden && connectionState === 'disconnected') $('server-hostport').focus();
-    $('connect-btn').textContent = connectionState === 'connecting' ? 'Connecting…' : 'Connect';
+    form.classList.toggle('hidden', !(manualOpen && connectionState !== 'connected'));
+    // Ready for a paste the moment the port form is revealed.
+    if (wasHidden && !form.classList.contains('hidden')) $('server-hostport').focus();
+    $('connect-btn').textContent = connectionState === 'connecting' && !pairingWith ? 'Connecting…' : 'Connect';
+    renderServers();
     // Without a session the site and stats are history, not live state.
     const live = connectionState === 'connected';
     $('site-sec').classList.toggle('stale', !live);
@@ -145,6 +155,115 @@ function initMainUI() {
     const m = /^([a-z0-9.-]+|\[[0-9a-f:]+\]):(\d{2,5})$/i.exec(v);
     return m ? `${m[1]}:${m[2]}` : null;
   }
+
+  function applyState(st) {
+    connectionState = st.connectionState;
+    connectedAt = st.connectedAt;
+    lostName = st.lostName || null;
+    lastConnectError = st.lastConnectError || null;
+    pairing = st.pairing || null;
+    pairingWith = st.pairingWith || null;
+    if (pairing) pairedServerKey = pairing.serverKey;
+    if (connectionState === 'disconnected') scan();
+  }
+
+  // --- pairing: discovered sessions ---
+
+  function serverKeyOf(list) {
+    return JSON.stringify((list || []).map(x => [x.serverKey, x.port, x.pid, x.code, x.projectName]));
+  }
+
+  function serverRow(srv) {
+    const row = document.createElement('div');
+    row.className = 'srv';
+    row.title = srv.cwd || '';
+    const nm = document.createElement('div');
+    nm.className = 'nm';
+    const b = document.createElement('b');
+    b.textContent = srv.projectName || srv.clientType || 'Claude Code';
+    const sub = document.createElement('span');
+    sub.className = 'mono';
+    sub.textContent = `pid ${srv.pid} · port ${srv.port}`;
+    nm.append(b, sub);
+    const code = document.createElement('span');
+    code.className = 'code';
+    code.textContent = srv.code || '';
+    code.title = 'Pairing code. It should match the one Claude shows.';
+    const btn = document.createElement('button');
+    btn.className = 'primary small';
+    btn.textContent = pairedServerKey && srv.serverKey === pairedServerKey ? 'Reconnect' : 'Pair';
+    btn.disabled = connectionState === 'connecting';
+    btn.addEventListener('click', () => {
+      const resume = pairedServerKey && srv.serverKey === pairedServerKey;
+      pairingWith = { serverKey: srv.serverKey, projectName: srv.projectName || null };
+      lastConnectError = null;
+      connectionState = 'connecting';
+      // Reconnect resumes the saved pairing with its token; Pair uses the code.
+      chrome.runtime.sendMessage(resume ? { type: 'reconnect_pairing' } : {
+        type: 'pair', port: srv.port, serverKey: srv.serverKey, code: srv.code, projectName: srv.projectName || null,
+      }).catch(() => {});
+      renderConnection();
+    });
+    row.append(nm, code, btn);
+    return row;
+  }
+
+  let renderedServers = null;
+
+  function renderServers() {
+    const box = $('servers');
+    const off = connectionState !== 'connected';
+    box.classList.toggle('hidden', !off);
+    if (!off) return;
+    // Waiting for the paired session: the list is not needed, the offscreen document
+    // finds the session by itself when it starts.
+    const list = servers || [];
+    const key = serverKeyOf(list) + (connectionState === 'connecting') + pairedServerKey;
+    if (key !== renderedServers) {
+      renderedServers = key;
+      $('server-list').replaceChildren(...list.map(serverRow));
+    }
+    const err = $('conn-error');
+    err.textContent = lastConnectError ? lastConnectError.reason : '';
+    err.classList.toggle('hidden', !lastConnectError || lastConnectError.lost || connectionState === 'connecting');
+    $('forget-btn').classList.toggle('hidden', !pairing);
+    $('manual-link').classList.toggle('hidden', manualOpen);
+  }
+
+  async function scan() {
+    if (scanning) return;
+    scanning = true;
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'scan_servers' });
+      if (r) {
+        servers = (r.servers || []).filter(x => x.kind === 'tethernet');
+        pairedServerKey = r.pairedServerKey || null;
+      }
+    } catch (_) {
+      // The worker answers on its next wake; the 3 s timer asks again.
+    } finally {
+      scanning = false;
+    }
+    renderConnection();
+  }
+
+  // Scan on open (from get_state) and every 3 s while open and disconnected.
+  setInterval(() => {
+    if (connectionState === 'disconnected') scan();
+  }, 3000);
+
+  $('manual-link').addEventListener('click', () => {
+    manualOpen = true;
+    renderConnection();
+  });
+
+  $('forget-btn').addEventListener('click', () => {
+    pairing = null;
+    pairedServerKey = null;
+    chrome.runtime.sendMessage({ type: 'forget_pairing' }).catch(() => {});
+    renderConnection();
+    scan();
+  });
 
   function doConnect() {
     const input = $('server-hostport');
@@ -184,9 +303,29 @@ function initMainUI() {
     let state = off ? 'off' : phase;
 
     if (off) {
-      st = connectionState === 'connecting' ? 'Connecting' : 'Not connected';
-      what = connectionState === 'connecting' ? 'Reaching Claude Code' : 'Ask Claude to connect Tethernet';
-      where = connectionState === 'connecting' ? '' : 'It copies the port; paste it below';
+      if (connectionState === 'connecting' && pairingWith) {
+        st = 'Pairing';
+        what = `Pairing with ${pairingWith.projectName || 'Claude Code'}`;
+      } else if (connectionState === 'connecting') {
+        st = 'Connecting';
+        what = 'Reaching Claude Code';
+      } else if (lastConnectError && lastConnectError.lost) {
+        st = 'Connection lost';
+        what = `Lost ${lostName || 'Claude Code'}`;
+        where = servers && servers.some(x => x.serverKey === pairedServerKey)
+          ? 'Click Reconnect' : 'Run /tethernet:pair in Claude Code, then Reconnect';
+      } else if (servers && servers.length) {
+        st = 'Not connected';
+        what = 'Pair with a Claude Code session';
+        where = 'Its code should match the one Claude shows';
+      } else if (servers) {
+        st = 'Not connected';
+        what = 'No Claude Code session found';
+        where = 'Run /tethernet:pair in Claude Code';
+      } else {
+        st = 'Not connected';
+        what = 'Looking for Claude Code sessions';
+      }
     } else if ((phase === 'receiving' || phase === 'executing') && cur) {
       st = phase === 'receiving' ? 'Received' : 'Executing';
       what = cur.action;
@@ -295,7 +434,15 @@ function initMainUI() {
         const act = document.createElement('span'); act.textContent = e.action;
         const dom = document.createElement('span'); dom.className = 'd'; dom.textContent = shortDomain(e.domain);
         const ms = document.createElement('span'); ms.className = 'ms'; ms.textContent = e.ok ? formatMs(e.ms) : 'error';
-        if (!e.ok && e.error) li.title = e.error;
+        li.title = (!e.ok && e.error ? e.error + '\n' : '') + 'Click to see what was sent and received.';
+        li.className = (li.className ? li.className + ' ' : '') + 'open';
+        // Opens the side panel at this command. sidePanel.open must run inside the click;
+        // the id waits in session storage for the panel to pick up.
+        li.addEventListener('click', () => {
+          if (!e.id || windowId == null || !chrome.sidePanel) return;
+          chrome.storage.session.set({ tethernetPanelEntry: { id: e.id, windowId } }).catch(() => {});
+          chrome.sidePanel.open({ windowId }).then(() => window.close()).catch(() => {});
+        });
         li.append(mark, act, dom, ms);
         return li;
       }));
@@ -359,28 +506,28 @@ function initMainUI() {
     if (currentTabId) chrome.tabs.reload(currentTabId).then(() => window.close()).catch(() => {});
   });
 
-  // --- page fixes ---
+  // --- auto scripts ---
 
-  let fixDomain = null;
+  let autoDomain = null;
 
-  function renderPageFixes(info) {
-    const row = $('fix-row');
-    if (!info || !info.fixes || !info.fixes.length) { row.classList.add('hidden'); return; }
-    fixDomain = info.domain;
-    const n = info.fixes.length;
-    $('fix-label').textContent = `${n} page fix${n === 1 ? '' : 'es'} on ${info.domain}`;
-    row.title = info.fixes.map(f => `${f.name}${f.description ? ': ' + f.description : ''}${f.enabled ? '' : ' (off)'}`).join('\n');
-    $('fix-toggle').checked = !!info.enabled;
+  function renderAutoScripts(info) {
+    const row = $('auto-row');
+    if (!info || !info.scripts || !info.scripts.length) { row.classList.add('hidden'); return; }
+    autoDomain = info.domain;
+    const n = info.scripts.length;
+    $('auto-label').textContent = `${n} auto script${n === 1 ? "" : "s"} on ${info.domain}`;
+    row.title = info.scripts.map(f => `${f.name}${f.description ? ': ' + f.description : ''}${f.enabled ? '' : ' (off)'}`).join('\n');
+    $('auto-toggle').checked = !!info.enabled;
     row.classList.remove('hidden');
   }
 
-  function loadPageFixes(url) {
-    chrome.runtime.sendMessage({ type: 'popup_get_page_fixes', url }).then(renderPageFixes).catch(() => {});
+  function loadAutoScripts(url) {
+    chrome.runtime.sendMessage({ type: 'popup_get_auto_scripts', url }).then(renderAutoScripts).catch(() => {});
   }
 
-  $('fix-toggle').addEventListener('change', () => {
-    if (!fixDomain) return;
-    chrome.runtime.sendMessage({ type: 'popup_set_page_fixes_enabled', domain: fixDomain, enabled: $('fix-toggle').checked }).catch(() => {});
+  $('auto-toggle').addEventListener('change', () => {
+    if (!autoDomain) return;
+    chrome.runtime.sendMessage({ type: 'popup_set_auto_scripts_enabled', domain: autoDomain, enabled: $('auto-toggle').checked }).catch(() => {});
   });
 
   // --- toggles ---
@@ -464,8 +611,7 @@ function initMainUI() {
   chrome.runtime.sendMessage({ type: 'get_state' })
     .then(response => {
       if (!response) return;
-      connectionState = response.connectionState;
-      connectedAt = response.connectedAt;
+      applyState(response);
       lastSession = response.sessionInfo;
       renderConnection();
       renderSession(lastSession);
@@ -475,7 +621,7 @@ function initMainUI() {
         if (tabSite) chrome.runtime.sendMessage({ type: 'popup_site_info', domain: tabSite }).catch(() => {});
         renderActivity(null);
         renderTab(response.currentTab);
-        loadPageFixes(response.currentTab.url);
+        loadAutoScripts(response.currentTab.url);
       }
     })
     .catch(() => { connectionState = 'disconnected'; renderConnection(); });
@@ -490,8 +636,7 @@ function initMainUI() {
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === 'state_changed') {
-      connectionState = message.connectionState;
-      connectedAt = message.connectedAt;
+      applyState(message);
       lastSession = message.sessionInfo;
       renderConnection();
       renderSession(lastSession);

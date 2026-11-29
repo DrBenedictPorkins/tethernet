@@ -18,7 +18,7 @@ function load() {
     clearTimeout: () => {},
     chrome: {
       storage: { session: {
-        get: async (k) => (k in session ? { [k]: JSON.parse(JSON.stringify(session[k])) } : {}),
+        get: async (k) => Object.fromEntries([].concat(k).filter(x => x in session).map(x => [x, JSON.parse(JSON.stringify(session[x]))])),
         set: async (o) => { for (const [k, v] of Object.entries(o)) session[k] = JSON.parse(JSON.stringify(v)); },
       } },
       runtime: { sendMessage: (m) => { sent.push(m); return Promise.resolve(); } },
@@ -127,4 +127,50 @@ test('site counts broadcast only when they change', async () => {
   await act.noteSiteInfo({ domain: 'a.com', specs: 1, scripts: 3 });
   assert.equal(sent.length, n + 1);
   assert.equal((await act.get()).sites['a.com'].scripts, 3);
+});
+
+test('keeps params and result per entry for the log page, trimmed', async () => {
+  const { act } = load();
+  const big = 'x'.repeat(5000);
+  const shot = 'data:image/png;base64,' + 'A'.repeat(4000);
+  const id = await act.begin('execute_script', 'https://a.com/', 7, { tabId: 7, code: 'return 1' });
+  act.end(id, null, { result: { value: big, image: shot, list: Array.from({ length: 250 }, (_, i) => i) } });
+  const log = await act.getLog();
+  assert.equal(log.entries.length, 1);
+  const e = log.entries[0];
+  assert.ok(e.id);
+  assert.equal(e.params.code, 'return 1');
+  assert.ok(e.result.value.startsWith('x'.repeat(4000)));
+  assert.match(e.result.value, /1000 more characters/);
+  assert.match(e.result.image, /^\[image\/png data URL, \d+ KB, not kept\]$/);
+  assert.equal(e.result.list.length, 201);
+  assert.match(e.result.list[200], /50 more items/);
+});
+
+test('records the error, keeps details only for entries still in the log, and clears on a new session', async () => {
+  const { act, session } = load();
+  const id = await act.begin('click_element', 'https://a.com/', 1, { selector: '#x' });
+  act.end(id, 'not found', {});
+  let log = await act.getLog();
+  assert.equal(log.entries[0].error, 'not found');
+  assert.equal(log.entries[0].ok, false);
+  for (let i = 0; i < 55; i++) { const n = await act.begin('t' + i, null, null, { i }); act.end(n, null, { result: i }); }
+  log = await act.getLog();
+  assert.equal(log.entries.length, 50);
+  assert.equal(Object.keys(session.tethernetActivityDetail).length, 50);
+  assert.ok(log.entries.every(e => 'params' in e));
+  await act.onSession(4242);
+  log = await act.getLog();
+  assert.equal(log.entries.length, 0);
+  assert.deepEqual(session.tethernetActivityDetail, {});
+});
+
+test('a result too large as JSON is kept as truncated text', async () => {
+  const { act } = load();
+  const id = await act.begin('get_page_text', null, null, {});
+  act.end(id, null, { result: Array.from({ length: 150 }, () => 'y'.repeat(3000)) });
+  const r = (await act.getLog()).entries[0].result;
+  assert.equal(r.truncated, true);
+  assert.equal(r.text.length, 32000);
+  assert.ok(r.size > 32000);
 });

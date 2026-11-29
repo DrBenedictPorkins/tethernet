@@ -44,6 +44,14 @@
         <span class="what-wrap"><span id="what" class="what"></span><span id="where" class="where"></span></span>
         <span id="elapsed" class="t"></span>
       </div>
+      <div id="servers" class="servers hidden">
+        <div id="server-list" class="server-list"></div>
+        <div id="conn-error" class="conn-err hidden"></div>
+        <div class="servers-foot">
+          <button id="manual-link" class="link">Enter a port instead</button>
+          <button id="forget-btn" class="link quiet hidden">Forget</button>
+        </div>
+      </div>
       <div id="connect-form" class="connect hidden">
         <input type="text" id="server-hostport" placeholder="Paste localhost:PORT" autocomplete="off" spellcheck="false" aria-label="Server port">
         <button id="connect-btn" class="primary">Connect</button>
@@ -80,9 +88,9 @@
         <span class="grow" title="Tells Claude when something on a site is worth saving as a site spec">Site spec reminders</span>
         <label class="toggle"><input type="checkbox" id="hints-toggle" aria-label="Site spec reminders"><span class="slider"></span></label>
       </div>
-      <div id="fix-row" class="row hidden">
-        <span id="fix-label" class="grow">Page fixes</span>
-        <label class="toggle"><input type="checkbox" id="fix-toggle" aria-label="Page fixes on this site"><span class="slider"></span></label>
+      <div id="auto-row" class="row hidden">
+        <span id="auto-label" class="grow">Auto scripts</span>
+        <label class="toggle"><input type="checkbox" id="auto-toggle" aria-label="Auto scripts on this site"><span class="slider"></span></label>
       </div>
       <div id="reload-notice" class="warn hidden">
         <span>This tab needs a reload</span>
