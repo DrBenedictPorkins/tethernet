@@ -566,43 +566,9 @@ function initMainUI() {
 
   chrome.runtime.sendMessage({ type: 'popup_get_hints_mode' }).then(renderHints).catch(() => {});
 
-  // User Scripts state: shown only when not 'on'. Re-read on every popup open; there is
-  // no change event for the toggle. A failed or empty response shows nothing.
-  function renderUserScripts(res) {
-    const notice = $('userscripts-notice');
-    const text = $('userscripts-text');
-    const btn = $('userscripts-btn');
-    const url = $('userscripts-url');
-    if (!res || !res.state || res.state === 'on') { notice.classList.add('hidden'); return; }
-    const major = res.chromeMajor;
-    const settingsUrl = `chrome://extensions/?id=${res.extensionId}`;
-    url.classList.add('hidden');
-    url.textContent = '';
-    if (res.state === 'old') {
-      text.textContent = 'Strict-CSP sites need Chrome 135 or later.';
-      btn.classList.add('hidden');
-    } else if (res.state === 'off') {
-      text.textContent = (major != null && major < 138)
-        ? 'Strict-CSP sites need Developer mode.'
-        : 'Strict-CSP sites need "Allow User Scripts".';
-      btn.classList.remove('hidden');
-      btn.onclick = () => {
-        chrome.tabs.create({ url: settingsUrl }).catch(() => {
-          btn.classList.add('hidden');
-          url.textContent = settingsUrl;
-          url.classList.remove('hidden');
-        });
-      };
-    } else {
-      notice.classList.add('hidden');
-      return;
-    }
-    notice.classList.remove('hidden');
-  }
-
-  chrome.runtime.sendMessage({ type: 'get_user_scripts_state' })
-    .then(renderUserScripts)
-    .catch(() => renderUserScripts(null));
+  // "Allow User Scripts" banner at the top. Re-read on every popup open; there is no
+  // change event for the setting.
+  self.TethernetUserScriptsBanner.mount($('us-banner'));
 
   // --- initial state and live updates ---
 

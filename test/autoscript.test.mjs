@@ -83,3 +83,19 @@ test('with User Scripts off it stores the list and reports why nothing was regis
   assert.equal(r.registered, 0);
   assert.equal(store.tethernetAutoScripts.length, 1);
 });
+
+test('apply reports off when reading chrome.userScripts throws (Chrome before 138, Developer mode off)', async () => {
+  const chrome = {
+    storage: { local: { get: async () => ({}), set: async () => {} } },
+  };
+  Object.defineProperty(chrome, 'userScripts', {
+    get() { throw new Error("The 'userScripts' API is only available for users in developer mode."); },
+  });
+  const ctx = { console, URL, Object, Array, Set, Map, Promise, Error, JSON, String, chrome };
+  ctx.self = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  const r = await ctx.TethernetAutoScript.apply();
+  assert.equal(r.userScripts, 'off');
+  assert.equal(r.registered, 0);
+});

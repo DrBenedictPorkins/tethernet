@@ -654,6 +654,14 @@
     }
   });
 
+  // "Allow User Scripts" banner. The panel stays open while the user flips the setting on
+  // the extensions page, and there is no change event, so it re-reads on focus and every
+  // few seconds until the setting is on.
+  const usBanner = self.TethernetUserScriptsBanner.mount($('us-banner'));
+  window.addEventListener('focus', () => { usBanner.refresh(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) usBanner.refresh(); });
+  setInterval(() => { if (usBanner.state() !== 'on') usBanner.refresh(); }, 5000);
+
   (async function init() {
     const w = await chrome.windows.getCurrent();
     windowId = w.id;

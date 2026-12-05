@@ -1100,10 +1100,13 @@ async function handleSetCookie(params) {
 // 'off' when the permission or the user's "Allow User Scripts" toggle is not active.
 // Checked per call: the user can flip the toggle at any time and no event reports it.
 async function userScriptsState() {
-  if (typeof chrome.userScripts === 'undefined') return 'off';
-  if (typeof chrome.userScripts.execute !== 'function') return 'old';
-  try { await chrome.userScripts.getScripts(); return 'on'; }
-  catch { return 'off'; }
+  // Before Chrome 138, merely reading chrome.userScripts throws when Developer mode is off.
+  try {
+    if (typeof chrome.userScripts === 'undefined') return 'off';
+    if (typeof chrome.userScripts.execute !== 'function') return 'old';
+    await chrome.userScripts.getScripts();
+    return 'on';
+  } catch { return 'off'; }
 }
 
 // Default world for userScripts.execute. MAIN keeps page globals visible to existing scripts.

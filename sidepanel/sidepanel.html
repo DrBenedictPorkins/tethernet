@@ -5,12 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Tethernet</title>
   <link rel="stylesheet" href="sidepanel.css">
+  <link rel="stylesheet" href="../shared/usbanner.css">
 </head>
 <body>
   <header class="hdr">
     <h1>Tethernet</h1>
     <span id="conn" class="conn off"><i></i><span id="conn-text">Disconnected</span></span>
   </header>
+
+  <div id="us-banner" class="usb" hidden></div>
 
   <div id="home" class="home">
   <section id="pipe" class="pipe" data-state="off" aria-live="polite">
@@ -71,6 +74,7 @@
     <div id="dt-body" class="dt-body"></div>
   </section>
 
+  <script src="../shared/usbanner.js"></script>
   <script src="panel-lib.js"></script>
   <script src="sidepanel.js"></script>
 </body>

@@ -28,9 +28,14 @@
     return { list: got[LIST_KEY] || [], disabled: new Set(got[DISABLED_KEY] || []) };
   }
 
+  // Before Chrome 138, merely reading chrome.userScripts throws when Developer mode is off,
+  // so the property access sits inside the try as well.
   async function available() {
-    if (typeof chrome.userScripts === 'undefined' || typeof chrome.userScripts.register !== 'function') return false;
-    try { await chrome.userScripts.getScripts(); return true; } catch (_) { return false; }
+    try {
+      if (typeof chrome.userScripts === 'undefined' || typeof chrome.userScripts.register !== 'function') return false;
+      await chrome.userScripts.getScripts();
+      return true;
+    } catch (_) { return false; }
   }
 
   function regId(script) {

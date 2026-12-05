@@ -1,0 +1,34 @@
+/* "Allow User Scripts" banner (shared/usbanner.js), used by the popup and the side panel. */
+.usb {
+  --usb-amber: #ffc107; --usb-bg: #ffc1071a; --usb-line: #ffc10766;
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 12px; background: var(--usb-bg);
+  border-bottom: 1px solid var(--usb-line); border-left: 3px solid var(--usb-amber);
+  color: #f3f3f3; font-size: 12.5px; line-height: 1.4;
+}
+.usb[hidden] { display: none !important; }
+.usb-mark {
+  flex: none; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--usb-amber); color: #1a1a2e; font: 700 13px/20px -apple-system, sans-serif; text-align: center;
+}
+.usb-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.usb-title { font-weight: 700; font-size: 13.5px; color: var(--usb-amber); }
+.usb-body { color: #e6e6e6; }
+.usb-how { color: #b9bccb; font-size: 12px; }
+.usb-btn {
+  margin-top: 4px; background: var(--usb-amber); color: #1a1a2e; border: 0; border-radius: 5px;
+  padding: 6px 12px; font: 600 12.5px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer;
+}
+.usb-btn:hover { filter: brightness(1.08); }
+.usb-toggle, .usb-link {
+  flex: none; background: none; border: 1px solid var(--usb-line); color: #d8d8d8; border-radius: 5px;
+  padding: 2px 8px; font: 11.5px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer;
+}
+.usb-toggle:hover, .usb-link:hover { color: #fff; border-color: var(--usb-amber); }
+.usb-url { font: 11px ui-monospace, 'SF Mono', Menlo, monospace; color: #d8d8d8; word-break: break-all; }
+.usb button:focus-visible { outline: 2px solid #00e5d0; outline-offset: 1px; }
+
+/* collapsed: one line */
+.usb.collapsed { align-items: center; padding: 6px 12px; }
+.usb.collapsed .usb-mark { width: 16px; height: 16px; font-size: 11px; line-height: 16px; }
+.usb-short { flex: 1; min-width: 0; color: var(--usb-amber); font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

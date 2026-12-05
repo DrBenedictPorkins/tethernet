@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Tethernet</title>
   <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="../shared/usbanner.css">
 </head>
 <body>
   <div class="hdr">
@@ -28,6 +29,7 @@
 
   <!-- Shown when consent IS granted -->
   <div id="main-ui" class="hidden">
+    <div id="us-banner" class="usb" hidden></div>
     <div id="who" class="who hidden"></div>
 
     <div id="pipe" class="pipe" data-state="idle">
@@ -96,11 +98,6 @@
         <span>This tab needs a reload</span>
         <button id="reload-btn" class="primary small">Reload</button>
       </div>
-      <div id="userscripts-notice" class="warn hidden">
-        <span id="userscripts-text"></span>
-        <button id="userscripts-btn" class="primary small">Settings</button>
-        <span id="userscripts-url" class="mono hidden"></span>
-      </div>
     </div>
 
     <div class="foot">
@@ -110,6 +107,7 @@
     </div>
   </div>
 
+  <script src="../shared/usbanner.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
